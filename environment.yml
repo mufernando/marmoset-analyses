@@ -1,0 +1,10 @@
+name: marmoset
+channels:
+    - conda-forge
+    - bioconda
+dependencies:
+    - snakemake
+    - sgkit
+    - pip
+    - pip:
+        - numpy
