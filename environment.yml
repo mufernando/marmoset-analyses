@@ -4,7 +4,10 @@ channels:
     - bioconda
 dependencies:
     - snakemake
-    - sgkit
+    - r-rlabkey
+    - r-tidyverse
     - pip
     - pip:
         - numpy
+        - 'sgkit[vcf]'
+        - labkey
