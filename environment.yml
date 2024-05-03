@@ -4,9 +4,14 @@ channels:
     - bioconda
 dependencies:
     - snakemake==8.11.1
+    - pip
+    - jupyterlab
+    - ipykernel
+    - r-irkernel
     - r-rlabkey
     - r-tidyverse
-    - pip
+    - r-kinship2
+    - r-igraph
     - pip:
         - numpy
         - 'sgkit[vcf]'
