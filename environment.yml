@@ -3,7 +3,7 @@ channels:
     - conda-forge
     - bioconda
 dependencies:
-    - snakemake
+    - snakemake==8.11.1
     - r-rlabkey
     - r-tidyverse
     - pip
@@ -11,3 +11,4 @@ dependencies:
         - numpy
         - 'sgkit[vcf]'
         - labkey
+        - snakemake-executor-plugin-slurm
