@@ -13,8 +13,10 @@ dependencies:
     - r-kinship2
     - r-igraph
     - r-remotes
+    - r-qpdf
     - pip:
         - numpy
         - 'sgkit[vcf]'
         - labkey
         - snakemake-executor-plugin-slurm
+        - papermill
