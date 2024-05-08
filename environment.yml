@@ -12,6 +12,7 @@ dependencies:
     - r-tidyverse
     - r-kinship2
     - r-igraph
+    - r-remotes
     - pip:
         - numpy
         - 'sgkit[vcf]'
