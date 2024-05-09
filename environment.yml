@@ -1,22 +1,24 @@
 name: marmoset
 channels:
-    - conda-forge
-    - bioconda
+  - conda-forge
+  - bioconda
 dependencies:
-    - snakemake==8.11.1
-    - pip
-    - jupyterlab
-    - ipykernel
-    - r-irkernel
-    - r-rlabkey
-    - r-tidyverse
-    - r-kinship2
-    - r-igraph
-    - r-remotes
-    - r-qpdf
-    - pip:
-        - numpy
-        - 'sgkit[vcf]'
-        - labkey
-        - snakemake-executor-plugin-slurm
-        - papermill
+  - snakemake==8.11.1
+  - pip
+  - jupyterlab
+  - ipykernel
+  - r-irkernel
+  - r-rlabkey
+  - r-tidyverse
+  - r-kinship2
+  - r-igraph
+  - r-remotes
+  - r-qpdf
+  - pip:
+      - numpy
+      - "sgkit[vcf]"
+      - labkey
+      - snakemake-executor-plugin-slurm
+      - papermill
+      - polars
+      - "altair[all]"
