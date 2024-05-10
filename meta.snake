@@ -1,0 +1,56 @@
+import sgkit
+import os
+
+ref_files = ["data/ref/calJac4.chrom.sizes", "data/ref/calJac4.fa", "data/ref/calJac4.fa.masked"]
+mcc_tables = ["data/meta/demography.tsv", "data/meta/genomics.tsv"]
+prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv"]
+ped_plot = ["output/pedigrees/plotted_pedigrees.ipynb"]
+bams_and_crams = ["data/meta/bams_in_primeseq.tsv", "data/meta/crams_in_primeseq.tsv"]
+linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
+
+rule all:
+    input: ref_files + bams_and_crams + mcc_tables + prime_tables + ped_plot + linked_samples
+
+rule get_ref:
+    output: ref_files
+    params: 
+    run:
+        bnames = [os.path.basename(f) for f in ref_files]
+        shell("wget -O {output[0]} https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/bigZips/{bnames[0]}")
+        shell("wget -O {output[1]}.gz https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/bigZips/{bnames[1]}")
+        shell("gzip -d {output[1]}")
+        shell("samtools faidx {output[1]}")
+        shell("wget -O {output[2]}.gz https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/bigZips/{bnames[2]}")
+        shell("gzip -d {output[2]}")
+        shell("samtools faidx {output[2]}")
+
+rule get_bams_and_crams:
+    output: bams_and_crams
+    shell:
+        'find "/home/groups/ConradLab/primeseq" -name "*.bam" | grep "primeseq/11/" > {output[0]}'
+        ' && find "/home/groups/ConradLab/primeseq" -name "*.cram" > {output[1]}'
+
+rule fetch_mcc_tables:
+    input: "scripts/fetch_mcc_tables.R"
+    output: mcc_tables
+    shell:
+        "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]}"
+
+rule fetch_prime_tables:
+    input: "scripts/fetch_prime_tables.R"
+    output: prime_tables
+    shell:
+        "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]}"
+
+rule link_samples_to_files:
+    input: prime_tables, mcc_tables, bams_and_crams, "scripts/link_samples_to_files.ipynb"
+    output: "data/meta/samples_bcram_gvcf.tsv"
+    shell:
+        "papermill scripts/link_samples_to_files.ipynb data/meta/linked_samples_to_files.ipynb"
+        " -p df_out_path {output[0]} -p prime_gvcfs_path {input[1]} -p genomics_path {input[3]} -p demography_path {input[2]} -p crams_path {input[5]} -p bams_path {input[4]}"
+
+rule run_ped_ipynb:
+    input: mcc_tables[0], mcc_tables[1], prime_tables[0], "scripts/plot_pedigrees.ipynb"
+    output: "output/pedigrees/plotted_pedigrees.ipynb"
+    shell:
+        "papermill scripts/plot_pedigrees.ipynb {output[0]} -p path_ped_tsv {input[0]} -p path_genomics_tsv {input[1]} -p path_prime_ped_tsv {input[2]}"

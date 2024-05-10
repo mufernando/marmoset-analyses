@@ -1,0 +1,52 @@
+import polars as pl
+import re
+
+def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
+    """
+    Get the value of a column from a DataFrame where the key column matches the key.
+    """
+    sub = df.filter(pl.col(key_col) == key)
+    assert sub.shape[0] == 1
+    return sub[target_col][0]
+
+
+# Config
+out_path = "output"
+samples_path = "data/meta/samples_bcram_gvcf.tsv"
+path_to_fasta = "data/ref/calJac4.fa"
+
+# Read data/meta/samples_bcram_gvcf.tsv
+samples = pl.read_csv(samples_path, separator="\t")
+# Ensuring no dup MCC ids
+assert samples["mcc_id"].unique().shape[0] == samples["mcc_id"].shape[0]
+
+# Indexed outs
+indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path in samples["bcram_path"]]
+
+t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt"
+mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
+
+rule all:
+    input: mosdepth_outs + indexed_outs
+
+rule index_bcram:
+    input: f"/home/groups/ConradLab/primeseq{{whatever}}.{{bcr}}am"
+    output: f"/home/groups/ConradLab/primeseq{{whatever}}.{{bcr}}am.{{bcr}}ai"
+    run:
+        shell("samtools index {input[0]} {output[0]}")
+
+rule run_mosdepth:
+    input: lambda wildcards: get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"), lambda wildcards: re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"))
+    output: f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt"
+    resources: cpus_per_task=2, mem_mb=16000
+    run:
+        if "cram" in input[0]:
+            shell("mosdepth --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+        else:
+            shell("mosdepth -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+
+rule plot_mosdepth:
+    input: [f"{out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt" for mcc_id in samples["mcc_id"]]
+    output: f"{out_path}/mosdepth/plot_coverages.html"
+    run:
+        shell("scripts/plot_mosdepth.py {input} --output {output}")

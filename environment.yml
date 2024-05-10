@@ -4,6 +4,8 @@ channels:
   - bioconda
 dependencies:
   - snakemake==8.11.1
+  - mosdepth
+  - samtools
   - pip
   - jupyterlab
   - ipykernel
