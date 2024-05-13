@@ -9,6 +9,7 @@ dependencies:
   - pip
   - jupyterlab
   - ipykernel
+  - matplotlib
   - r-irkernel
   - r-rlabkey
   - r-tidyverse
