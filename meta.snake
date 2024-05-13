@@ -50,7 +50,7 @@ rule link_samples_to_files:
         " -p df_out_path {output[0]} -p prime_gvcfs_path {input[1]} -p genomics_path {input[3]} -p demography_path {input[2]} -p crams_path {input[5]} -p bams_path {input[4]}"
 
 rule run_ped_ipynb:
-    input: mcc_tables[0], mcc_tables[1], prime_tables[0], "scripts/plot_pedigrees.ipynb"
+    input: mcc_tables[0], linked_samples[0], prime_tables[0], "scripts/plot_pedigrees.ipynb"
     output: "output/pedigrees/plotted_pedigrees.ipynb"
     shell:
         "papermill scripts/plot_pedigrees.ipynb {output[0]} -p path_ped_tsv {input[0]} -p path_genomics_tsv {input[1]} -p path_prime_ped_tsv {input[2]}"
