@@ -16,6 +16,14 @@ configfile: "config/mcc_746_kray.yaml"
 out_path = "output"
 samples_path = "data/meta/samples_bcram_gvcf.tsv"
 path_to_fasta = "data/ref/calJac4.fa"
+path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
+
+# Read chrom sizes metadata
+chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
+chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
+chrom_sizes = chrom_sizes.filter(
+    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
+)
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -29,7 +37,8 @@ t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.
 mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 
 ##
-bcfstats_out = [f"{out_path}/bcfstats/{config['name']}.vchk", f"{out_path}/bcfstats/{config['name']}_plots/plot-vcfstats.log"]
+t_bcfstats_out = lambda chrom: [f"{out_path}/bcfstats/{chrom}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{chrom}_{config['name']}/plot-vcfstats.log"]
+bcfstats_out = [t_bcfstats_out(chrom) for chrom in chrom_sizes["chromosome"]] + [f"{out_path}/bcfstats/all_{config['name']}.tsv"]
 
 rule all:
     input: bcfstats_out# + mosdepth_outs + indexed_outs
@@ -56,10 +65,33 @@ rule plot_mosdepth:
     run:
         shell("scripts/plot_mosdepth.py {input} --output {output}")
 
-rule bcftools_stats:
+rule split_and_convert_to_bcf:
     input: config["vcf_path"]
-    output: bcfstats_out 
+    output: f"{out_path}/bcf/{{chrom}}_{config['name']}.bcf"
     run:
-        prefix = f"{out_path}/bcfstats/plots"
-        shell("bcftools stats -r chr1 -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}")
+
+        shell("bcftools view -O b -r {wildcards.chrom} {input} -o {output}.tmp")
+        shell("bcftools +setGT {output}.tmp -O b -o {output} -- -t q -n . -i 'FORMAT/DP=0 | SMPL_MAX(FORMAT/PL)=0'")
+        shell("rm {output}.tmp")
+
+
+rule bcftools_stats:
+    input: f"{out_path}/bcf/{{chrom}}_{config['name']}.bcf"
+    output: f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{{chrom}}_{config['name']}/plot-vcfstats.log"
+    run:
+        prefix = f"{out_path}/bcfstats/plots_{wildcards.chrom}_{config['name']}"
+        shell("bcftools stats -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}")
         shell(f"plot-vcfstats -P -p {prefix} {{output[0]}}")
+
+rule concat_persample_stats:
+    input: expand(f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", chrom=chrom_sizes["chromosome"])
+    output: f"{out_path}/bcfstats/all_{config['name']}.tsv"
+    run:
+        for chrom in chrom_sizes["chromosome"]:
+            shell(f"grep '^PSC' {out_path}/bcfstats/{chrom}_{config['name']}.vchk | cut -f3- | sed \"s/\$/\t{chrom}/\" >> {output}")
+
+rule run_variants_qc:
+    input: f"{out_path}/bcfstats/all_{config['name']}.tsv", "scripts/variants_qc.ipynb"
+    output: "output/bcfstats/variants_qc.ipynb"
+    shell: #TODO: parametrize the inputs
+        "papermill scripts/variants_qc.ipynb {output[0]}"
