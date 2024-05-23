@@ -1,5 +1,7 @@
 import polars as pl
 import re
+import sgkit
+import os
 
 def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
     """
@@ -40,8 +42,10 @@ mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 t_bcfstats_out = lambda chrom: [f"{out_path}/bcfstats/{chrom}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{chrom}_{config['name']}/plot-vcfstats.log"]
 bcfstats_out = [t_bcfstats_out(chrom) for chrom in chrom_sizes["chromosome"]] + [f"{out_path}/bcfstats/all_{config['name']}.tsv", "output/bcfstats/variants_qced.ipynb"]
 
+zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_sizes["chromosome"]]
+
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"]
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + zarr_out
 
 rule index_vcf:
     input: f"{config['vcf_path']}"
@@ -64,9 +68,9 @@ rule run_mosdepth:
     priority: 10
     run:
         if "cram" in input[0]:
-            shell("mosdepth --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+            shell("mosdepth --no-per-base --quantize 0:1:5:150: --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
         else:
-            shell("mosdepth -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+            shell("mosdepth --no-per-base --quantize 0:1:5:150: -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
 
 rule plot_mosdepth:
     input: [f"{out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt" for mcc_id in samples["mcc_id"]]
@@ -75,19 +79,31 @@ rule plot_mosdepth:
     run:
         shell("python scripts/plot_mosdepth.py {input} --output {output}")
 
-rule split_and_convert_to_bcf:
+rule split_fix_missing_index:
     input: config["vcf_path"], f"{config['vcf_path']}.tbi"
-    output: f"{out_path}/bcf/{{chrom}}_{config['name']}.bcf"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     priority: 100
     run:
-
-        shell("bcftools view -O b -r {wildcards.chrom} {input} -o {output}.tmp")
-        shell("bcftools +setGT {output}.tmp -O b -o {output} -- -t q -n . -i 'FORMAT/DP=0'")
+        shell("bcftools view --types snps -m 2 -M 2 -Oz -r {wildcards.chrom} {input} -o {output}.tmp")
+        shell("bcftools +setGT {output}.tmp -Oz -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
+        shell("bcftools +fill-tags {output}.tmp2 -Oz -o {output}.tmp3 -- -t all")
+        #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
+        shell("bcftools filter -s MAF1 -e'INFO/MAF<0.01' {output}.tmp3 -Oz -o {output}.tmp4")
+        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp4 -Oz -o {output}") # default win size is 100kb
         shell("rm {output}.tmp")
+        shell("rm {output}.tmp2")
+        shell("rm {output}.tmp3")
+        shell("rm {output}.tmp4")
 
+rule index_chrom_vcf:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    priority: 100
+    run:
+        shell("bcftools index {input}")
 
 rule bcftools_stats:
-    input: f"{out_path}/bcf/{{chrom}}_{config['name']}.bcf"
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output: f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{{chrom}}_{config['name']}/plot-vcfstats.log"
     priority: 100
     run:
@@ -95,13 +111,21 @@ rule bcftools_stats:
         shell("bcftools stats -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}")
         shell(f"plot-vcfstats -P -p {prefix} {{output[0]}}")
 
+rule mean_gq_per_sample:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv"
+    priority: 100
+    run:
+        shell(f"bcftools query --print-header -f \"%CHROM\t%POS[\t%GQ]\n\" {input} | awk -f scripts/mean_gq_per_sample.awk > {output}")
+
 rule concat_persample_stats:
-    input: expand(f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", chrom=chrom_sizes["chromosome"])
-    output: f"{out_path}/bcfstats/all_{config['name']}.tsv"
+    input: expand(f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", chrom=chrom_sizes["chromosome"]), expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv", chrom=chrom_sizes["chromosome"])
+    output: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/bcfstats/all_{config['name']}.mean_gq.tsv"
     priority: 100
     run:
         for chrom in chrom_sizes["chromosome"]:
-            shell(f"grep '^PSC' {out_path}/bcfstats/{chrom}_{config['name']}.vchk | cut -f3- | sed \"s/\\$/\t{chrom}/\" >> {output}")
+            shell(f"grep '^PSC' {out_path}/bcfstats/{chrom}_{config['name']}.vchk | cut -f3- | sed \"s/\\$/\t{chrom}/\" >> {output[0]}")
+            shell(f"tail -n +2 {out_path}/vcfs/{chrom}_{config['name']}.mean_gq.tsv | sed \"s/\\$/\t{chrom}/\" >> {output[1]}")
 
 rule concat_mosdepth_summary:
     input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", mcc_id=samples["mcc_id"])
@@ -119,11 +143,47 @@ rule concat_mosdepth_globaldist:
         for mcc_id in samples["mcc_id"]:
             shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
 
+rule samples_from_vcf:
+    input: f"{out_path}/vcfs/chr1_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    run:
+        shell(f"bcftools query -l {input} > {output}")
 
 rule run_variants_qc:
-    input: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv", "scripts/variants_qc.ipynb"
+    input: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv", f"{out_path}/bcfstats/all_{config['name']}.mean_gq.tsv", f"{out_path}/vcfs/samples_{config['name']}.tsv", "scripts/variants_qc.ipynb"
     output: "output/bcfstats/variants_qced.ipynb"
     priority: 100
     run:
         outpath = f"output/bcfstats/plots_all_{config['name']}"
-        shell("papermill scripts/variants_qc.ipynb {output[0]} -p path_all_stats {input[0]} -p path_mosdepth {input[1]} -p out_path {outpath}")
+        shell("papermill scripts/variants_qc.ipynb {output[0]} -p path_all_stats {input[0]} -p path_mosdepth {input[1]} -p path_gq {input[2]} -p path_samples {input[3]} -p out_path {outpath}")
+
+rule convert_to_zarr:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr"
+    run:
+        exploded = os.path.splitext(output[0])[0] + ".exploded"
+        json = os.path.splitext(output[0])[0] + ".json"
+        shell(f"vcf2zarr explode {input[0]} {exploded}")
+        # had to remove hig bc it has a max of 4 alt alleles, whereas other fields had 11
+        shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))) | del(.contigs[] | select(.id != \"{wildcards.chrom}\"))' > {json}")
+        shell(f"vcf2zarr encode {exploded} {output} --schema {json}")
+        shell(f"rm -r {exploded}")
+"""
+"""
+"""
+import sgkit as sg
+import xarray as xr
+import numpy as np
+ds = sg.load_dataset("chrY_mcc-746-kray-filtered.zarr")
+
+sample_cohort = np.full(ds.sizes["samples"], 0)
+ds["sample_cohort"] = xr.DataArray(sample_cohort, dims="samples")
+ds_w10kb = sg.window_by_position(ds, size=10_000)
+sg.diversity(ds_w10kb, merge=False)
+
+ds_bi = ds.sel(variants=((ds["variant_allele"] != '').sum(axis=1) == 2).compute())
+sg.convert_call_to_index(ds)["call_genotype_index"].values
+from dask_ml.decomposition import PCA
+pca = PCA(n_components=2)
+pca.fit(ds)
+"""

@@ -22,18 +22,19 @@ subject_dataset <- labkey.selectRows(
     colNameOpt="rname"
 )
 
+
 gvcf_dataset <- labkey.selectRows(
     baseUrl="https://prime-seq.ohsu.edu", 
     folderPath="/Labs/Conrad", 
     schemaName="sequenceanalysis", 
     queryName="outputfiles", 
     viewName="", 
-    colSelect="rowid,name,readset,readset/subjectid,library_id,category,analysis_id,runid,readset/name,runid/jobid,fileSets,readset/instrument_run_id/rundate,dataid,dataid/Folder/DisplayName,dataid/Folder/Path,dataid/WebDavUrl,dataid/WebDavUrlRelative", 
+    colSelect="rowid,name,description,readset,readset/subjectid,readset/sampletype,library_id,category,analysis_id,runid,readset/sampledate,readset/platform,readset/name,readset/sampleid,runid/jobid,fileSets,workbook,dataid/ViewOrDownload,sra_accession,dataid,dataid/WebDavUrlRelative,dataid/WebDavUrl,readset/application", 
     colSort="-rowid", 
-    colFilter=makeFilter(c("fileSets", "EQUAL", "MCC gvcf"),c("category", "EQUAL", "gVCF File"),c("category", "EQUAL", "gVCF File")), 
+    colFilter=makeFilter(c("readset/name", "CONTAINS", "MCC"),c("category", "EQUAL", "gVCF File"),c("readset/application", "NOT_EQUAL_OR_MISSING", "Whole Exome")), 
     containerFilter=NULL, 
     colNameOpt="rname"
 )
 
-write_tsv(subject_dataset, args[1])
-write_tsv(gvcf_dataset, args[2])
+write_tsv(subject_dataset, args[1], quote="needed")
+write_tsv(gvcf_dataset, args[2], quote="needed")

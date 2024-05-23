@@ -7,6 +7,14 @@ dependencies:
   - mosdepth
   - samtools
   - bcftools
+  - vcflib
+  - plink
+  - vcftools
+  - bedtools
+  - jq
+  - scikit-allel
+  - zarr
+  - scikit-learn
   - pip
   - jupyterlab
   - ipykernel
@@ -21,6 +29,7 @@ dependencies:
   - r-qpdf
   - pip:
       - numpy
+      - bio2zarr
       - "sgkit[vcf]"
       - labkey
       - snakemake-executor-plugin-slurm
