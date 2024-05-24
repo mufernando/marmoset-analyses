@@ -15,6 +15,7 @@ dependencies:
   - scikit-allel
   - zarr
   - scikit-learn
+  - ipytree
   - pip
   - jupyterlab
   - ipykernel

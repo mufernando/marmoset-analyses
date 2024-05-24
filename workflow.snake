@@ -43,9 +43,10 @@ t_bcfstats_out = lambda chrom: [f"{out_path}/bcfstats/{chrom}_{config['name']}.v
 bcfstats_out = [t_bcfstats_out(chrom) for chrom in chrom_sizes["chromosome"]] + [f"{out_path}/bcfstats/all_{config['name']}.tsv", "output/bcfstats/variants_qced.ipynb"]
 
 zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_sizes["chromosome"]]
+all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + zarr_out
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + all_zarr_out
 
 rule index_vcf:
     input: f"{config['vcf_path']}"
@@ -157,9 +158,9 @@ rule run_variants_qc:
         outpath = f"output/bcfstats/plots_all_{config['name']}"
         shell("papermill scripts/variants_qc.ipynb {output[0]} -p path_all_stats {input[0]} -p path_mosdepth {input[1]} -p path_gq {input[2]} -p path_samples {input[3]} -p out_path {outpath}")
 
-rule convert_to_zarr:
+rule convert_chr_to_zarr:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr"
+    output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr")
     run:
         exploded = os.path.splitext(output[0])[0] + ".exploded"
         json = os.path.splitext(output[0])[0] + ".json"
@@ -167,6 +168,18 @@ rule convert_to_zarr:
         # had to remove hig bc it has a max of 4 alt alleles, whereas other fields had 11
         shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))) | del(.contigs[] | select(.id != \"{wildcards.chrom}\"))' > {json}")
         shell(f"vcf2zarr encode {exploded} {output} --schema {json}")
+        shell(f"rm -r {exploded}")
+
+rule convert_to_zarr:
+    input: config['vcf_path'], f"{config['vcf_path']}.tbi"
+    output: all_zarr_out
+    run:
+        exploded = os.path.splitext(output[0])[0] + ".exploded"
+        json = os.path.splitext(output[0])[0] + ".json"
+        shell(f"vcf2zarr explode -p 10 {input[0]} {exploded}")
+        # had to remove hig bc it has a max of 4 alt alleles, whereas other fields had 11
+        shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))' > {json}")
+        shell(f"vcf2zarr encode -p 10 {exploded} {output} --schema {json}")
         shell(f"rm -r {exploded}")
 """
 """
