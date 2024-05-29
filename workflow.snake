@@ -46,7 +46,7 @@ zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_
 all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + all_zarr_out
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"]# + all_zarr_out
 
 rule index_vcf:
     input: f"{config['vcf_path']}"
