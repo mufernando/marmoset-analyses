@@ -2,6 +2,10 @@ import polars as pl
 import re
 import sgkit
 import os
+import sys
+# caution: path[0] is reserved for script path (or '' in REPL)
+sys.path.insert(1, './scripts')
+from workflow_support import *
 
 def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
     """
@@ -14,6 +18,9 @@ def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
 
 # Config
 configfile: "config/mcc_746_kray.yaml"
+
+# Constants
+bin_string = create_bin_string(max_cov=180)
 
 out_path = "output"
 samples_path = "data/meta/samples_bcram_gvcf.tsv"
@@ -31,7 +38,8 @@ chrom_sizes = chrom_sizes.filter(
 samples = pl.read_csv(samples_path, separator="\t")
 # Ensuring no dup MCC ids
 assert samples["mcc_id"].unique().shape[0] == samples["mcc_id"].shape[0]
-
+# only looking at samples with bcrams
+samples = samples.filter(pl.col("bcram_path").is_not_null())
 # Indexed outs
 indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path in samples["bcram_path"]]
 
@@ -42,11 +50,17 @@ mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 t_bcfstats_out = lambda chrom: [f"{out_path}/bcfstats/{chrom}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{chrom}_{config['name']}/plot-vcfstats.log"]
 bcfstats_out = [t_bcfstats_out(chrom) for chrom in chrom_sizes["chromosome"]] + [f"{out_path}/bcfstats/all_{config['name']}.tsv", "output/bcfstats/variants_qced.ipynb"]
 
+##
 zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_sizes["chromosome"]]
 all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 
+## accessibility masks
+acc_out = [f"{out_path}/masks/{mcc_id}.zarr" for mcc_id in samples["mcc_id"]]
+
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"]# + all_zarr_out
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + acc_out# + all_zarr_out
+
+## Processing of original VCF and B/CRAM files
 
 rule index_vcf:
     input: f"{config['vcf_path']}"
@@ -62,16 +76,24 @@ rule index_bcram:
     run:
         shell("samtools index {input[0]} -o {output[0]}")
 
+rule samples_from_vcf:
+    input: f"{config['vcf_path']}"
+    output: f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    run:
+        shell(f"bcftools query -l {input} > {output}")
+
+## Getting mosdepth masks from B/CRAM files
+
 rule run_mosdepth:
     input: lambda wildcards: get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"), lambda wildcards: re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"))
-    output: f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt"
+    output: f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt", f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz"
     resources: cpus_per_task=2, mem_mb=16000
     priority: 10
     run:
         if "cram" in input[0]:
-            shell("mosdepth --no-per-base --quantize 0:1:5:150: --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+            shell("mosdepth --no-per-base --quantize {bin_string} --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
         else:
-            shell("mosdepth --no-per-base --quantize 0:1:5:150: -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+            shell("mosdepth --no-per-base --quantize {bin_string} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
 
 rule plot_mosdepth:
     input: [f"{out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt" for mcc_id in samples["mcc_id"]]
@@ -80,6 +102,23 @@ rule plot_mosdepth:
     run:
         shell("python scripts/plot_mosdepth.py {input} --output {output}")
 
+rule concat_mosdepth_summary:
+    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", mcc_id=samples["mcc_id"])
+    output: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv"
+    priority: 10
+    run:
+        for mcc_id in samples["mcc_id"]:
+            shell(f"tail -n +2 {out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
+
+rule concat_mosdepth_globaldist:
+    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt", mcc_id=samples["mcc_id"])
+    output: f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"
+    priority: 10
+    run:
+        for mcc_id in samples["mcc_id"]:
+            shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
+
+## Processing the VCF file
 rule split_fix_missing_index:
     input: config["vcf_path"], f"{config['vcf_path']}.tbi"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
@@ -89,7 +128,7 @@ rule split_fix_missing_index:
         shell("bcftools +setGT {output}.tmp -Oz -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
         shell("bcftools +fill-tags {output}.tmp2 -Oz -o {output}.tmp3 -- -t all")
         #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
-        shell("bcftools filter -s MAF1 -e'INFO/MAF<0.01' {output}.tmp3 -Oz -o {output}.tmp4")
+        shell("bcftools view {output}.tmp3 | bcftools filter -s MAF1 -e'INFO/MAF<0.01' -m + | bcftools filter -s MIS40 -e'F_MISSING>0.4' -m + -Oz -o {output}.tmp4")
         shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp4 -Oz -o {output}") # default win size is 100kb
         shell("rm {output}.tmp")
         shell("rm {output}.tmp2")
@@ -99,77 +138,48 @@ rule split_fix_missing_index:
 rule index_chrom_vcf:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
-    priority: 100
+    priority: 10
     run:
         shell("bcftools index {input}")
 
+## Computing basic stats from VCF files
 rule bcftools_stats:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output: f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{{chrom}}_{config['name']}/plot-vcfstats.log"
     priority: 100
     run:
         prefix = f"{out_path}/bcfstats/plots_{wildcards.chrom}_{config['name']}"
-        shell("bcftools stats -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}")
+        shell("bcftools stats -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}") # NOTE: only using variants that passed the filters!
         shell(f"plot-vcfstats -P -p {prefix} {{output[0]}}")
 
 rule mean_gq_per_sample:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv"
-    priority: 100
+    priority: 10
     run:
         shell(f"bcftools query --print-header -f \"%CHROM\t%POS[\t%GQ]\n\" {input} | awk -f scripts/mean_gq_per_sample.awk > {output}")
 
 rule concat_persample_stats:
     input: expand(f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", chrom=chrom_sizes["chromosome"]), expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv", chrom=chrom_sizes["chromosome"])
     output: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/bcfstats/all_{config['name']}.mean_gq.tsv"
-    priority: 100
+    priority: 10
     run:
         for chrom in chrom_sizes["chromosome"]:
             shell(f"grep '^PSC' {out_path}/bcfstats/{chrom}_{config['name']}.vchk | cut -f3- | sed \"s/\\$/\t{chrom}/\" >> {output[0]}")
             shell(f"tail -n +2 {out_path}/vcfs/{chrom}_{config['name']}.mean_gq.tsv | sed \"s/\\$/\t{chrom}/\" >> {output[1]}")
 
-rule concat_mosdepth_summary:
-    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", mcc_id=samples["mcc_id"])
-    output: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv"
-    priority: 100
-    run:
-        for mcc_id in samples["mcc_id"]:
-            shell(f"tail -n +2 {out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
-
-rule concat_mosdepth_globaldist:
-    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt", mcc_id=samples["mcc_id"])
-    output: f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"
-    priority: 100
-    run:
-        for mcc_id in samples["mcc_id"]:
-            shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
-
-rule samples_from_vcf:
-    input: f"{out_path}/vcfs/chr1_{config['name']}.vcf.gz"
-    output: f"{out_path}/vcfs/samples_{config['name']}.tsv"
-    run:
-        shell(f"bcftools query -l {input} > {output}")
 
 rule run_variants_qc:
     input: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv", f"{out_path}/bcfstats/all_{config['name']}.mean_gq.tsv", f"{out_path}/vcfs/samples_{config['name']}.tsv", "scripts/variants_qc.ipynb"
-    output: "output/bcfstats/variants_qced.ipynb"
-    priority: 100
+    output: "output/bcfstats/variants_qced.ipynb", f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv"
+    priority: 10
     run:
         outpath = f"output/bcfstats/plots_all_{config['name']}"
         shell("papermill scripts/variants_qc.ipynb {output[0]} -p path_all_stats {input[0]} -p path_mosdepth {input[1]} -p path_gq {input[2]} -p path_samples {input[3]} -p out_path {outpath}")
 
-rule convert_chr_to_zarr:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
-    output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr")
-    run:
-        exploded = os.path.splitext(output[0])[0] + ".exploded"
-        json = os.path.splitext(output[0])[0] + ".json"
-        shell(f"vcf2zarr explode {input[0]} {exploded}")
-        # had to remove hig bc it has a max of 4 alt alleles, whereas other fields had 11
-        shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))) | del(.contigs[] | select(.id != \"{wildcards.chrom}\"))' > {json}")
-        shell(f"vcf2zarr encode {exploded} {output} --schema {json}")
-        shell(f"rm -r {exploded}")
+## Converting VCF to different formats (Zarr and Plink)
 
+"""
 rule convert_to_zarr:
     input: config['vcf_path'], f"{config['vcf_path']}.tbi"
     output: all_zarr_out
@@ -181,6 +191,103 @@ rule convert_to_zarr:
         shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))' > {json}")
         shell(f"vcf2zarr encode -p 10 {exploded} {output} --schema {json}")
         shell(f"rm -r {exploded}")
+"""
+
+rule convert_chr_to_zarr:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr")
+    priority: 200
+    run:
+        exploded = os.path.splitext(output[0])[0] + ".exploded"
+        json = os.path.splitext(output[0])[0] + ".json"
+        shell(f"vcf2zarr explode {input[0]} {exploded}")
+        # had to remove hig bc it has a max of 4 alt alleles, whereas other fields had 11
+        shell(f"vcf2zarr mkschema {exploded} | jq 'del(.fields[] | select((.name == \"call_PL\") or (.name == \"variant_HIG\") or (.name ==\"variant_IMPACT\"))) | del(.contigs[] | select(.id != \"{wildcards.chrom}\"))' > {json}")
+        shell(f"vcf2zarr encode {exploded} {output} --schema {json}")
+        shell(f"rm -r {exploded}")
+
+rule vcf_to_plink_for_relatedness:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr"
+    output:
+        bed=f"{out_path}/plink/{{chrom}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/{{chrom}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/{{chrom}}_{config['name']}.bim"
+    run:
+        out = os.path.splitext(output["bed"])[0]
+        # NOTE: only keeping variants that passed ALL filters or only failed MAX_R2 (LD pruning)
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} | plink --make-bed --out {out}")
+
+rule concat_vcfs_and_convert_to_plink:
+    input:
+        vcfs=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"]),
+        csis=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"])
+    output:
+        concat=f"{out_path}/vcfs/all_{config['name']}.vcf.gz",
+        bed=f"{out_path}/plink/all_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{config['name']}.bim"
+    run:
+        # Concatenate VCF files
+
+        shell("bcftools concat -Oz -o tmp_{output.concat} {input.vcfs}")
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' tmp_{output.concat} -Oz -o {output.concat}")
+        shell("rm tmp_{output.concat}")
+        # Index the concatenated VCF
+        shell("bcftools index {output.concat}")
+
+        # Convert concatenated VCF to PLINK format
+        shell(f"plink --vcf {concat_vcf} --make-bed --out {out_path}/plink/all_{config['name']}")
+
+## Accessibility mask from mosdepth output
+rule create_acc_mask:
+    input: f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz",f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv" 
+    output: directory(f"output/masks/{{mcc_id}}.zarr")
+    run:
+        mcc_id = wildcards.mcc_id
+        file = tempfile.NamedTemporaryFile()
+        note_out = file.name
+        callability_summary_path = f"output/masks/summaries/{mcc_id}_call-summary.tsv"
+        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p sample_name {mcc_id} -p bed_path {input[0]} -p path_vc_stats {input[1]} -p callability_summary_path {callability_summary_path} -p output_path {output[0]}")
+        file.close()
+
+## Relatedness (IBIS, ESRA, PRIMUS?)
+
+rule ibis:
+    input:
+        bed=f"{out_path}/vcfs/{{chrom}}_{config['name']}.bed",
+        fam=f"{out_path}/vcfs/{{chrom}}_{config['name']}.fam",
+        bim=f"{out_path}/vcfs/{{chrom}}_{config['name']}.bim"
+    output:
+        ibd = f"{out_path}/ibis/{{chrom}}_{config['name']}.seg.gz"
+    threads: 2
+    run:
+        out = os.path.splitext(output["ibd"])[0]
+        shell("ibis {input.bed} {input.bim} {input.fam} -t {threads} -ibd2 -mL2 3 -hbd -gzip -f {out}")
+
+rule run_king:
+    input:
+        bed=f"{out_path}/vcfs/all_{config['name']}.bed",
+        fam=f"{out_path}/vcfs/all_{config['name']}.fam",
+        bim=f"{out_path}/vcfs/all_{config['name']}.bim"
+    output:
+        king=f"{out_path}/king/all_{config['name']}.seg",
+        kinship=f"{out_path}/king/all_{config['name']}.kin",
+        kinship0=f"{out_path}/king/all_{config['name']}.kin0",
+        segments=f"{out_path}/king/all_{config['name']}.segments.gz"
+    threads: 2
+    run:
+        #NOTE: does not work with sex chroms!
+        out = os.path.splitext(output["king"])[0]
+        degree = 3
+        shell("king -b {input.bed} --cpus {threads} --ibdseg --degree {degree} --prefix {out}")
+        shell("king -b {input.bed} --cpus {threads} --kinship --degree 4 --prefix {out}")
+        # apparently these outputs may not be created, in which case we create empty files
+        for f in output:
+            if not os.path.exists(f):
+                open(f, 'a').close()
+## TODO:
+## per-sample heterozigosity based on bcftools .vchk and output/mask/summaries
 """
 """
 """
