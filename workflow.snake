@@ -34,7 +34,7 @@ chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr20"]))
+).filter(pl.col("chromosome").is_in(["chr19", "chr20", "chr21"]))
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -85,9 +85,9 @@ rule index_bcram:
     run:
         shell("samtools index {input[0]} -o {output[0]}")
 
-rule samples_from_vcf:
+rule initial_samples_from_vcf:
     input: f"{config['vcf_path']}"
-    output: f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    output: f"{out_path}/vcfs/initial_samples_{config['name']}.tsv"
     run:
         shell(f"bcftools query -l {input} > {output}")
 
@@ -128,7 +128,7 @@ rule concat_mosdepth_globaldist:
             shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
 
 rule define_low_coverage_samples:
-    input: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    input: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/vcfs/initial_samples_{config['name']}.tsv"
     output: f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
     params: cov_threshold=12
     run:
@@ -155,6 +155,12 @@ rule split_fix_missing_index:
         shell("rm {output}.tmp2")
         shell("rm {output}.tmp3")
         shell("rm {output}.tmp4")
+
+rule samples_from_vcf:
+    input: f"{out_path}/vcfs/chr20_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    run:
+        shell(f"bcftools query -l {input} > {output}")
 
 rule index_chrom_vcf:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
