@@ -3,6 +3,8 @@ import re
 import sgkit
 import os
 import sys
+import zarr
+
 # caution: path[0] is reserved for script path (or '' in REPL)
 sys.path.insert(1, './scripts')
 from workflow_support import *
@@ -32,7 +34,7 @@ chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-)
+).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr20"]))
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -55,10 +57,17 @@ zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_
 all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 
 ## accessibility masks
-acc_out = [f"{out_path}/masks/{mcc_id}.zarr" for mcc_id in samples["mcc_id"]]
+for mcc_id in samples["mcc_id"]:
+    output = f"{out_path}/masks/{mcc_id}.zarr"
+    root = zarr.open(output, mode='a')
+acc_out = [f"{out_path}/masks/{mcc_id}.zarr/{chrom}" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes["chromosome"]]
+
+## IBIS and KING
+ibis_out = [f"{out_path}/ibis/{chrom}_{config['name']}.seg.gz" for chrom in chrom_sizes["chromosome"]]
+king_out = [f"{out_path}/king/all_{config['name']}.seg", f"{out_path}/king/all_{config['name']}.kin", f"{out_path}/king/all_{config['name']}.kin0", f"{out_path}/king/all_{config['name']}.segments.gz"]
 
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + acc_out# + all_zarr_out
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] #+ acc_out# + all_zarr_out
 
 ## Processing of original VCF and B/CRAM files
 
@@ -118,17 +127,29 @@ rule concat_mosdepth_globaldist:
         for mcc_id in samples["mcc_id"]:
             shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
 
+rule define_low_coverage_samples:
+    input: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    output: f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
+    params: cov_threshold=12
+    run:
+        mdepth = pl.read_csv(input[0], has_header=False, separator="\t")
+        vcf_samples = pl.read_csv(input[1], has_header=False, new_columns=["sample"])
+        mdepth = mdepth.rename({"column_1":"chrom", "column_2":"chrom_size", "column_3":"covered_bases", "column_4":"overall_mean_depth", "column_5":"min", "column_6":"max", "column_7":"sample"})
+        low_cov_samples = mdepth.filter(pl.col("chrom")=="total").filter(pl.col("overall_mean_depth") < params.cov_threshold).select(["sample"])
+        low_cov_samples = low_cov_samples.join(vcf_samples, on="sample", how="semi")
+        low_cov_samples.write_csv(output[0], include_header=False)
+
 ## Processing the VCF file
 rule split_fix_missing_index:
-    input: config["vcf_path"], f"{config['vcf_path']}.tbi"
+    input: config["vcf_path"], f"{config['vcf_path']}.tbi", f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     priority: 100
     run:
-        shell("bcftools view --types snps -m 2 -M 2 -Oz -r {wildcards.chrom} {input} -o {output}.tmp")
-        shell("bcftools +setGT {output}.tmp -Oz -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
-        shell("bcftools +fill-tags {output}.tmp2 -Oz -o {output}.tmp3 -- -t all")
+        shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 2 -Ob -r {wildcards.chrom} {input[0]} -o {output}.tmp")
+        shell("bcftools +setGT {output}.tmp -Ob -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
+        shell("bcftools +fill-tags {output}.tmp2 -Ob -o {output}.tmp3 -- -t all")
         #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
-        shell("bcftools view {output}.tmp3 | bcftools filter -s MAF1 -e'INFO/MAF<0.01' -m + | bcftools filter -s MIS40 -e'F_MISSING>0.4' -m + -Oz -o {output}.tmp4")
+        shell("bcftools view {output}.tmp3 | bcftools filter -s MAC5 -e'MAC<5' -m + - | bcftools filter -s MIS15 -e'F_MISSING>0.15' -m + -Ob -o {output}.tmp4 -")
         shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp4 -Oz -o {output}") # default win size is 100kb
         shell("rm {output}.tmp")
         shell("rm {output}.tmp2")
@@ -149,7 +170,7 @@ rule bcftools_stats:
     priority: 100
     run:
         prefix = f"{out_path}/bcfstats/plots_{wildcards.chrom}_{config['name']}"
-        shell("bcftools stats -s- -i 'FILTER=\"PASS\"' {input[0]} > {output[0]}") # NOTE: only using variants that passed the filters!
+        shell("bcftools stats -s- -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input[0]} > {output[0]}") # NOTE: only using variants that passed the filters!
         shell(f"plot-vcfstats -P -p {prefix} {{output[0]}}")
 
 rule mean_gq_per_sample:
@@ -157,7 +178,7 @@ rule mean_gq_per_sample:
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv"
     priority: 10
     run:
-        shell(f"bcftools query --print-header -f \"%CHROM\t%POS[\t%GQ]\n\" {input} | awk -f scripts/mean_gq_per_sample.awk > {output}")
+        shell(f"bcftools query -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' --print-header -f \"%CHROM\t%POS[\t%GQ]\n\" {input} | awk -f scripts/mean_gq_per_sample.awk > {output}")
 
 rule concat_persample_stats:
     input: expand(f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", chrom=chrom_sizes["chromosome"]), expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.mean_gq.tsv", chrom=chrom_sizes["chromosome"])
@@ -240,15 +261,20 @@ rule concat_vcfs_and_convert_to_plink:
         shell(f"plink --vcf {concat_vcf} --make-bed --out {out_path}/plink/all_{config['name']}")
 
 ## Accessibility mask from mosdepth output
+#rule create_sample_mask_zarr:
+#    output: directory(f"output/masks/{{mcc_id}}.zarr")
+#    run:
+#        root = zarr.open(output[0], mode='w')
+
 rule create_acc_mask:
-    input: f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz",f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv" 
-    output: directory(f"output/masks/{{mcc_id}}.zarr")
+    input: f"output/masks/{{mcc_id}}.zarr", f"output/mosdepth/{{mcc_id}}.quantized.bed.gz", f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv"
+    output: directory(f"output/masks/{{mcc_id}}.zarr/{{chrom}}")
     run:
         mcc_id = wildcards.mcc_id
         file = tempfile.NamedTemporaryFile()
         note_out = file.name
         callability_summary_path = f"output/masks/summaries/{mcc_id}_call-summary.tsv"
-        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p sample_name {mcc_id} -p bed_path {input[0]} -p path_vc_stats {input[1]} -p callability_summary_path {callability_summary_path} -p output_path {output[0]}")
+        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p sample_name {mcc_id} -p bed_path {input[1]} -p path_vc_stats {input[2]} -p callability_summary_path {callability_summary_path} -p output_path {output[0]}")
         file.close()
 
 ## Relatedness (IBIS, ESRA, PRIMUS?)
@@ -259,11 +285,29 @@ rule ibis:
         fam=f"{out_path}/vcfs/{{chrom}}_{config['name']}.fam",
         bim=f"{out_path}/vcfs/{{chrom}}_{config['name']}.bim"
     output:
-        ibd = f"{out_path}/ibis/{{chrom}}_{config['name']}.seg.gz"
+        ibd = f"{out_path}/ibis/{{chrom}}_{config['name']}.seg"
     threads: 2
     run:
         out = os.path.splitext(output["ibd"])[0]
-        shell("ibis {input.bed} {input.bim} {input.fam} -t {threads} -ibd2 -mL2 3 -hbd -gzip -f {out}")
+        shell("ibis {input.bed} {input.bim} {input.fam} -t {threads} -ibd2 -mL2 3 -hbd -f {out}")
+
+rule ibis_coef:
+    input:
+        bed=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.bed", chrom=chrom_sizes["chromosome"]),
+        fam=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.fam", chrom=chrom_sizes["chromosome"]),
+        bim=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.bim", chrom=chrom_sizes["chromosome"]),
+        ibd=expand(f"{out_path}/ibis/{{chrom}}_{config['name']}.seg", chrom=chrom_sizes["chromosome"])
+    output:
+        maplen = f"{out_path}/ibis/all_{config['name']}.maplen.tsv",
+        coef = f"{out_path}/ibis/all_{config['name']}.coef"
+    run:
+        # compute total length from chrom_sizes
+        shell("maplen.awk {input.bim} > {output.maplen}")
+        # grab the Total length from the output maplen
+        total_len = pl.read_csv(output.maplen, has_header=True, separator="\t")["Total_length"][0]
+        print(f"Total length: {total_len}")
+        shell("seg2coef {total_len} {input.fam[0]} {input.ibd} > {output.coef}")
+
 
 rule run_king:
     input:
@@ -288,6 +332,7 @@ rule run_king:
                 open(f, 'a').close()
 ## TODO:
 ## per-sample heterozigosity based on bcftools .vchk and output/mask/summaries
+# TODO: look at VAF dist per individual -- insights into twin sib contamination?
 """
 """
 """
