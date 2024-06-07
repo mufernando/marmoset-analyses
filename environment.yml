@@ -5,12 +5,14 @@ channels:
 dependencies:
   - snakemake==8.11.1
   - mosdepth
+  - bedops
   - samtools
   - bcftools
   - vcflib
   - plink
   - vcftools
   - bedtools
+  - chunked-scatter
   - jq
   - scikit-allel
   - zarr
@@ -21,6 +23,9 @@ dependencies:
   - ipykernel
   - matplotlib
   - altair-all
+  - r-mapproj
+  - r-patchwork
+  - r-maps
   - r-irkernel
   - r-rlabkey
   - r-tidyverse
@@ -36,3 +41,4 @@ dependencies:
       - snakemake-executor-plugin-slurm
       - papermill
       - polars
+      - networkx

@@ -4,6 +4,7 @@ import sgkit
 import os
 import sys
 import zarr
+import shutil
 
 # caution: path[0] is reserved for script path (or '' in REPL)
 sys.path.insert(1, './scripts')
@@ -22,19 +23,31 @@ def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
 configfile: "config/mcc_746_kray.yaml"
 
 # Constants
-bin_string = create_bin_string(max_cov=180)
+bin_string = "0:5:170:"#create_bin_string(max_cov=180)
 
 out_path = "output"
 samples_path = "data/meta/samples_bcram_gvcf.tsv"
 path_to_fasta = "data/ref/calJac4.fa"
 path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
 
+## Chunking genome
+chunk_size = 50_000_000
+chunk_out_path = f"{out_path}/chunks/"
+## TODO: just run this once
+#if os.path.exists(chunk_out_path):
+#    shutil.rmtree(chunk_out_path)
+#os.makedirs(chunk_out_path)
+#os.system(f"./scripts/split_genome.sh {chunk_size} {path_to_fasta}.fai {chunk_out_path}")
+# list files in chunk_out_path
+chunk_files = [f for f in os.listdir(chunk_out_path) if os.path.isfile(os.path.join(chunk_out_path, f))]
+chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
+
 # Read chrom sizes metadata
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr19", "chr20", "chr21"]))
+).filter(pl.col("chromosome").is_in(["chr1","chr19", "chr20", "chr21"]))
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -60,14 +73,17 @@ all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 for mcc_id in samples["mcc_id"]:
     output = f"{out_path}/masks/{mcc_id}.zarr"
     root = zarr.open(output, mode='a')
-acc_out = [f"{out_path}/masks/{mcc_id}.zarr/{chrom}" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes["chromosome"]]
+acc_out = [f"{out_path}/masks/{mcc_id}.zarr/{chrom}" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes.filter(pl.col("chromosome")=="chr21")["chromosome"]]
 
 ## IBIS and KING
-ibis_out = [f"{out_path}/ibis/{chrom}_{config['name']}.seg.gz" for chrom in chrom_sizes["chromosome"]]
+ibis_out = [f"{out_path}/ibis/{chrom}_{config['name']}.seg" for chrom in chrom_sizes["chromosome"]]
+ibis_coef_out = [f"{out_path}/ibis/all_{config['name']}.maplen.tsv", f"{out_path}/ibis/all_{config['name']}.coef"]
 king_out = [f"{out_path}/king/all_{config['name']}.seg", f"{out_path}/king/all_{config['name']}.kin", f"{out_path}/king/all_{config['name']}.kin0", f"{out_path}/king/all_{config['name']}.segments.gz"]
 
+
+
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + indexed_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] #+ acc_out# + all_zarr_out
+    input: [f"{config['vcf_path']}.tbi"] + bcfstats_out + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + zarr_out + ibis_out + ibis_coef_out + [f"{out_path}/callable/all.callable.bed"]#+ acc_out #+ indexed_outs 
 
 ## Processing of original VCF and B/CRAM files
 
@@ -139,9 +155,48 @@ rule define_low_coverage_samples:
         low_cov_samples = low_cov_samples.join(vcf_samples, on="sample", how="semi")
         low_cov_samples.write_csv(output[0], include_header=False)
 
+## Callability mask
+rule callable_from_mosdepth:
+    input: f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz"
+    output: f"{out_path}/callable/{{mcc_id}}.callable.bed"
+    run:
+        shell("zgrep -E '^5:170$' {input} > {output}")
+
+rule chunk_callable:
+    input: f"{out_path}/callable/{{mcc_id}}.callable.bed"
+    output: temp(f"{out_path}/callable/{{mcc_id}}.{{chunk}}.callable.bed")
+    wildcard_constraints: mcc_id="MCC.+"
+    run:
+        shell("bedtools intersect -a {input} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
+
+
+rule multiinterchunked_callable:
+    input: beds=[f"{out_path}/callable/{mcc_id}.{{chunk}}.callable.bed" for mcc_id in samples["mcc_id"]], low_cov = ancient(f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt")
+    output: temp(f"{out_path}/callable/all.{{chunk}}.callable.bed")
+    params: num_cov_genomes=550
+    run:
+        # read low_cov and remove them from input.beds
+        low_cov = pl.read_csv(input.low_cov, separator="\t", has_header=False, new_columns=["mcc_id"])
+        low_cov = set(low_cov["mcc_id"].to_list())
+        all_samples = set(samples["mcc_id"])
+        input_fnames = [f"{out_path}/callable/{mcc_id}.{wildcards.chunk}.callable.bed" for mcc_id in (all_samples-low_cov)]
+        in_files_str = " ".join(input_fnames)
+        print(f'bedtools multiinter -i {in_files_str} | awk \'$4 > {params.num_cov_genomes}\' > {output[0]}')
+        shell("bedtools multiinter -i {in_files_str} | awk '$4 > {params.num_cov_genomes}' > {output[0]}")
+
+rule all_callable_mask:
+    input: expand(f"{out_path}/callable/all.{{chunk}}.callable.bed", chunk=chunk_prefixes) 
+    output: f"{out_path}/callable/all.callable.bed"
+    run:
+        file1 = tempfile.NamedTemporaryFile()
+        file2 = tempfile.NamedTemporaryFile()
+        shell("cat {input} > {file1.name}")
+        shell("bedtools sort -i {file1.name} > {file2.name}")
+        shell("bedtools merge -i {file2.name} > {output}")
+
 ## Processing the VCF file
 rule split_fix_missing_index:
-    input: config["vcf_path"], f"{config['vcf_path']}.tbi", f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
+    input: config["vcf_path"], f"{config['vcf_path']}.tbi", ancient(f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt") #TODO: Remove this
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     priority: 100
     run:
@@ -199,7 +254,7 @@ rule concat_persample_stats:
 rule run_variants_qc:
     input: f"{out_path}/bcfstats/all_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv", f"{out_path}/bcfstats/all_{config['name']}.mean_gq.tsv", f"{out_path}/vcfs/samples_{config['name']}.tsv", "scripts/variants_qc.ipynb"
     output: "output/bcfstats/variants_qced.ipynb", f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv"
-    priority: 10
+    priority: 1
     run:
         outpath = f"output/bcfstats/plots_all_{config['name']}"
         shell("papermill scripts/variants_qc.ipynb {output[0]} -p path_all_stats {input[0]} -p path_mosdepth {input[1]} -p path_gq {input[2]} -p path_samples {input[3]} -p out_path {outpath}")
@@ -234,8 +289,7 @@ rule convert_chr_to_zarr:
         shell(f"rm -r {exploded}")
 
 rule vcf_to_plink_for_relatedness:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr"
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output:
         bed=f"{out_path}/plink/{{chrom}}_{config['name']}.bed",
         fam=f"{out_path}/plink/{{chrom}}_{config['name']}.fam",
@@ -243,28 +297,29 @@ rule vcf_to_plink_for_relatedness:
     run:
         out = os.path.splitext(output["bed"])[0]
         # NOTE: only keeping variants that passed ALL filters or only failed MAX_R2 (LD pruning)
-        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} | plink --make-bed --out {out}")
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} -Ob -o {out}.bcf")
+        shell("plink --bcf {out}.bcf --allow-extra-chr --make-bed --out {out}")
+        shell("rm {out}.bcf")
 
 rule concat_vcfs_and_convert_to_plink:
     input:
         vcfs=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"]),
         csis=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"])
     output:
-        concat=f"{out_path}/vcfs/all_{config['name']}.vcf.gz",
         bed=f"{out_path}/plink/all_{config['name']}.bed",
         fam=f"{out_path}/plink/all_{config['name']}.fam",
         bim=f"{out_path}/plink/all_{config['name']}.bim"
     run:
         # Concatenate VCF files
-
-        shell("bcftools concat -Oz -o tmp_{output.concat} {input.vcfs}")
-        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' tmp_{output.concat} -Oz -o {output.concat}")
-        shell("rm tmp_{output.concat}")
+        concat_vcf = f"{out_path}/vcfs/all_{config['name']}.vcf.gz"
+        shell("bcftools concat -Ob -o tmp_{concat_vcf} {input.vcfs}")
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' tmp_{concat_vcf} -Ob -o {concat_vcf}")
+        shell("rm tmp_{concat_vcf}")
         # Index the concatenated VCF
-        shell("bcftools index {output.concat}")
-
+        shell("bcftools index {concat_vcf}")
         # Convert concatenated VCF to PLINK format
-        shell(f"plink --vcf {concat_vcf} --make-bed --out {out_path}/plink/all_{config['name']}")
+        shell(f"plink --bcf {concat_vcf} --allow-extra-chr --make-bed --out {out_path}/plink/all_{config['name']}")
+        shell(f"rm {concat_vcf}")
 
 ## Accessibility mask from mosdepth output
 #rule create_sample_mask_zarr:
@@ -273,23 +328,25 @@ rule concat_vcfs_and_convert_to_plink:
 #        root = zarr.open(output[0], mode='w')
 
 rule create_acc_mask:
-    input: f"output/masks/{{mcc_id}}.zarr", f"output/mosdepth/{{mcc_id}}.quantized.bed.gz", f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv"
-    output: directory(f"output/masks/{{mcc_id}}.zarr/{{chrom}}")
+    input: f"output/masks/{{mcc_id}}.zarr", f"output/mosdepth/{{mcc_id}}.quantized.bed.gz", f"output/mosdepth/all_summary_{config['name']}.tsv"
+    output: directory(f"output/masks/{{mcc_id}}.zarr/{{chrom}}"), f"{out_path}/masks/summaries/{{chrom}}/{{mcc_id}}_{{chrom}}_call-summary.tsv"
+    resources: threads=2
+    priority: 10
     run:
         mcc_id = wildcards.mcc_id
         file = tempfile.NamedTemporaryFile()
         note_out = file.name
-        callability_summary_path = f"output/masks/summaries/{mcc_id}_call-summary.tsv"
-        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p sample_name {mcc_id} -p bed_path {input[1]} -p path_vc_stats {input[2]} -p callability_summary_path {callability_summary_path} -p output_path {output[0]}")
+        callability_summary_path = f"{out_path}/masks/summaries/{mcc_id}_call-summary.tsv"
+        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p sample_name {mcc_id} -p bed_path {input[1]} -p path_mosdepth_summary {input[2]} -p callability_summary_path {callability_summary_path} -p call_chrom_summary_path {output[1]} -p output_path {input[0]} -p num_cores {resources.threads}")
         file.close()
 
 ## Relatedness (IBIS, ESRA, PRIMUS?)
 
 rule ibis:
     input:
-        bed=f"{out_path}/vcfs/{{chrom}}_{config['name']}.bed",
-        fam=f"{out_path}/vcfs/{{chrom}}_{config['name']}.fam",
-        bim=f"{out_path}/vcfs/{{chrom}}_{config['name']}.bim"
+        bed=f"{out_path}/plink/{{chrom}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/{{chrom}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/{{chrom}}_{config['name']}.bim"
     output:
         ibd = f"{out_path}/ibis/{{chrom}}_{config['name']}.seg"
     threads: 2
@@ -299,27 +356,27 @@ rule ibis:
 
 rule ibis_coef:
     input:
-        bed=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.bed", chrom=chrom_sizes["chromosome"]),
-        fam=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.fam", chrom=chrom_sizes["chromosome"]),
-        bim=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}.bim", chrom=chrom_sizes["chromosome"]),
+        bed=expand(f"{out_path}/plink/{{chrom}}_{config['name']}.bed", chrom=chrom_sizes["chromosome"]),
+        fam=expand(f"{out_path}/plink/{{chrom}}_{config['name']}.fam", chrom=chrom_sizes["chromosome"]),
+        bim=expand(f"{out_path}/plink/{{chrom}}_{config['name']}.bim", chrom=chrom_sizes["chromosome"]),
         ibd=expand(f"{out_path}/ibis/{{chrom}}_{config['name']}.seg", chrom=chrom_sizes["chromosome"])
     output:
         maplen = f"{out_path}/ibis/all_{config['name']}.maplen.tsv",
         coef = f"{out_path}/ibis/all_{config['name']}.coef"
     run:
         # compute total length from chrom_sizes
-        shell("maplen.awk {input.bim} > {output.maplen}")
+        shell("./scripts/maplen.awk {input.bim} > {output.maplen}")
         # grab the Total length from the output maplen
-        total_len = pl.read_csv(output.maplen, has_header=True, separator="\t")["Total_length"][0]
+        total_len = pl.read_csv(output.maplen, has_header=True, separator="\t")["Total_length"].item()
         print(f"Total length: {total_len}")
         shell("seg2coef {total_len} {input.fam[0]} {input.ibd} > {output.coef}")
 
 
 rule run_king:
     input:
-        bed=f"{out_path}/vcfs/all_{config['name']}.bed",
-        fam=f"{out_path}/vcfs/all_{config['name']}.fam",
-        bim=f"{out_path}/vcfs/all_{config['name']}.bim"
+        bed=f"{out_path}/plink/all_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{config['name']}.bim"
     output:
         king=f"{out_path}/king/all_{config['name']}.seg",
         kinship=f"{out_path}/king/all_{config['name']}.kin",
