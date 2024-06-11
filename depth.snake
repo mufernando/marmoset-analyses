@@ -1,0 +1,190 @@
+import polars as pl
+import re
+import sgkit
+import os
+import sys
+import zarr
+import shutil
+
+# caution: path[0] is reserved for script path (or '' in REPL)
+sys.path.insert(1, './scripts')
+from workflow_support import *
+
+def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
+    """
+    Get the value of a column from a DataFrame where the key column matches the key.
+    """
+    sub = df.filter(pl.col(key_col) == key)
+    #print(sub,key)
+    assert sub.shape[0] == 1
+    return sub[target_col][0]
+
+
+# Config
+configfile: "config/mcc_746_kray.yaml"
+
+# Constants
+bin_string = "0:5:170:"#create_bin_string(max_cov=180)
+
+out_path = "output"
+samples_path = "data/meta/samples_bcram_gvcf.tsv"
+path_to_fasta = "data/ref/calJac4.fa"
+path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
+
+## Chunking genome
+chunk_size = 10_000_000
+chunk_out_path = f"{out_path}/chunks/"
+
+## TODO: just run this once
+#if os.path.exists(chunk_out_path):
+#    shutil.rmtree(chunk_out_path)
+#os.makedirs(chunk_out_path)
+#os.system(f"./scripts/split_genome.sh {chunk_size} {path_to_fasta}.fai {chunk_out_path}")
+# list files in chunk_out_path
+
+chunk_files = [f for f in os.listdir(chunk_out_path) if os.path.isfile(os.path.join(chunk_out_path, f))]
+chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files][:2]
+
+# Read chrom sizes metadata
+chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
+chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
+chrom_sizes = chrom_sizes.filter(
+    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
+).filter(pl.col("chromosome").is_in(["chr1","chr19", "chr20", "chr21"]))
+
+# Read data/meta/samples_bcram_gvcf.tsv
+samples = pl.read_csv(samples_path, separator="\t")
+# Ensuring no dup MCC ids
+assert samples["mcc_id"].unique().shape[0] == samples["mcc_id"].shape[0]
+# only looking at samples with bcrams
+samples = samples.filter(pl.col("bcram_path").is_not_null()).sample(5, seed=1235)
+# Indexed outs
+indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path in samples["bcram_path"]]
+
+t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt"
+mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
+
+
+# callable chunks
+#callable_chunks_out = expand(f"{out_path}/callable/all.{{chunk}}.callable.bed", chunk=chunk_prefixes)
+
+
+rule all:
+    input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + [f"{out_path}/callable/mdepth/all.callable.bed", f"{out_path}/callable/gvcf/all.callable.bed"]#+ acc_out #+ indexed_outs 
+
+## Processing of original VCF and B/CRAM files
+
+rule index_vcf:
+    input: f"{config['vcf_path']}"
+    output: f"{config['vcf_path']}.tbi"
+    run:
+        shell("bcftools index --tbi {input} {output}")
+
+rule index_bcram:
+    input: f"/home/groups/ConradLab/primeseq{{whatever}}.{{bcr}}am"
+    output: f"/home/groups/ConradLab/primeseq{{whatever}}.{{bcr}}am.{{bcr}}ai"
+    run:
+        shell("samtools index {input[0]} -o {output[0]}")
+
+rule initial_samples_from_vcf:
+    input: f"{config['vcf_path']}"
+    output: f"{out_path}/vcfs/initial_samples_{config['name']}.tsv"
+    run:
+        shell(f"bcftools query -l {input} > {output}")
+
+## Getting mosdepth masks from B/CRAM files
+
+rule run_mosdepth:
+    input: lambda wildcards: get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"), lambda wildcards: re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", get_element_from_df(wildcards.mcc_id, samples, target_col="bcram_path", key_col="mcc_id"))
+    output: f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt", f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz"
+    resources: cpus_per_task=2, mem_mb=16000
+    run:
+        if "cram" in input[0]:
+            shell("mosdepth --no-per-base --mapq 20 --quantize {bin_string} --fasta {path_to_fasta} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+        else:
+            shell("mosdepth --no-per-base --mapq 20 --quantize {bin_string} -t 2 -x {out_path}/mosdepth/{wildcards.mcc_id} {input[0]}")
+
+rule plot_mosdepth:
+    input: [f"{out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt" for mcc_id in samples["mcc_id"]]
+    output: f"{out_path}/mosdepth/plot_coverages.html"
+    run:
+        shell("python scripts/plot_mosdepth.py {input} --output {output}")
+
+rule concat_mosdepth_summary:
+    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.summary.txt", mcc_id=samples["mcc_id"])
+    output: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv"
+    run:
+        for mcc_id in samples["mcc_id"]:
+            shell(f"tail -n +2 {out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
+
+rule concat_mosdepth_globaldist:
+    input: expand(f"{out_path}/mosdepth/{{mcc_id}}.mosdepth.global.dist.txt", mcc_id=samples["mcc_id"])
+    output: f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"
+    run:
+        for mcc_id in samples["mcc_id"]:
+            shell(f"grep -e total {out_path}/mosdepth/{mcc_id}.mosdepth.global.dist.txt | sed \"s/\\$/\t{mcc_id}/\" >> {output}")
+
+rule define_low_coverage_samples:
+    input: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/vcfs/initial_samples_{config['name']}.tsv"
+    output: f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
+    params: cov_threshold=12
+    run:
+        mdepth = pl.read_csv(input[0], has_header=False, separator="\t")
+        vcf_samples = pl.read_csv(input[1], has_header=False, new_columns=["sample"])
+        mdepth = mdepth.rename({"column_1":"chrom", "column_2":"chrom_size", "column_3":"covered_bases", "column_4":"overall_mean_depth", "column_5":"min", "column_6":"max", "column_7":"sample"})
+        low_cov_samples = mdepth.filter(pl.col("chrom")=="total").filter(pl.col("overall_mean_depth") < params.cov_threshold).select(["sample"])
+        low_cov_samples = low_cov_samples.join(vcf_samples, on="sample", how="semi")
+        low_cov_samples.write_csv(output[0], include_header=False)
+
+
+## Per-sample Callability mask
+rule callable_from_mosdepth:
+    input: f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz"
+    output: f"{out_path}/callable/mdepth/{{mcc_id}}.callable.bed"
+    wildcard_constraints: mcc_id="MCC[0-9]+"
+    run:
+        shell("zgrep -E '5:170$' {input} > {output}")
+
+rule callable_from_gvcf:
+    input: lambda wildcards: get_element_from_df(wildcards.mcc_id, samples, target_col="gvcf_path", key_col="mcc_id")
+    output: f"{out_path}/callable/gvcf/{{mcc_id}}.callable.bed"
+    wildcard_constraints: mcc_id="MCC[0-9]+"
+    run:
+        file1 = tempfile.NamedTemporaryFile(suffix=".vcf", dir="/home/groups/WallLab/rodrigmu")
+        file2 = tempfile.NamedTemporaryFile(suffix=".bed", dir="/home/groups/WallLab/rodrigmu")
+        shell("bcftools view --include \"FMT/DP>=5 && FMT/GQ>=20\" -Ov {input} > {file1.name}")
+        shell("./scripts/gvcf_to_bed.awk {file1.name} > {file2.name}")
+        shell("bedtools merge -i {file2.name} > {output}")
+
+## Multi-intersection of callability masks
+rule chunk_callable:
+    input: f"{out_path}/callable/{{kind}}/{{mcc_id}}.callable.bed"
+    output: f"{out_path}/callable/{{kind}}/{{mcc_id}}.{{chunk}}.callable.bed"
+    wildcard_constraints: mcc_id="MCC[0-9]+"
+    run:
+        shell("bedtools intersect -a {input} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
+
+rule multiinterchunked_callable:
+    input: beds=[f"{out_path}/callable/{{kind}}/{mcc_id}.{{chunk}}.callable.bed" for mcc_id in samples["mcc_id"]], low_cov = f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
+    output: f"{out_path}/callable/{{kind}}/all.{{chunk}}.callable.bed"
+    params: num_cov_genomes=350
+    run:
+        # read low_cov and remove them from input.beds
+        low_cov = pl.read_csv(input.low_cov, separator="\t", has_header=False, new_columns=["mcc_id"])
+        low_cov = set(low_cov["mcc_id"].to_list())
+        all_samples = set(samples["mcc_id"])
+        input_fnames = [f"{out_path}/callable/{wildcards.kind}/{mcc_id}.{wildcards.chunk}.callable.bed" for mcc_id in (all_samples-low_cov)]
+        in_files_str = " ".join(input_fnames)
+        print(f'bedtools multiinter -i {in_files_str} | awk \'$4 > {params.num_cov_genomes}\' > {output[0]}')
+        shell("bedtools multiinter -i {in_files_str} | awk 'BEGIN {{OFS=\"\\t\"}} $4 > {params.num_cov_genomes} {{print $1, $2, $3, $4}}' > {output[0]}")
+
+
+rule all_callable_mask:
+    input: [f"{out_path}/callable/{{kind}}/all.{chunk}.callable.bed" for chunk in chunk_prefixes]
+    output: f"{out_path}/callable/{{kind}}/all.callable.bed"
+    run:
+        file1 = tempfile.NamedTemporaryFile(dir="/home/groups/WallLab/rodrigmu")
+        file2 = tempfile.NamedTemporaryFile(dir="/home/groups/WallLab/rodrigmu")
+        shell("cat {input} > {file1.name}")
+        shell("bedtools sort -i {file1.name} > {file2.name}")
+        shell("bedtools merge -i {file2.name} > {output}")
