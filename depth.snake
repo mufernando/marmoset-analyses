@@ -32,10 +32,10 @@ path_to_fasta = "data/ref/calJac4.fa"
 path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
 
 ## Chunking genome
-chunk_size = 10_000_000
+chunk_size = 100_000_000
 chunk_out_path = f"{out_path}/chunks/"
 
-## TODO: just run this once
+# TODO: just run this once
 #if os.path.exists(chunk_out_path):
 #    shutil.rmtree(chunk_out_path)
 #os.makedirs(chunk_out_path)
@@ -43,7 +43,7 @@ chunk_out_path = f"{out_path}/chunks/"
 # list files in chunk_out_path
 
 chunk_files = [f for f in os.listdir(chunk_out_path) if os.path.isfile(os.path.join(chunk_out_path, f))]
-chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files][:2]
+chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
 
 # Read chrom sizes metadata
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
@@ -57,7 +57,7 @@ samples = pl.read_csv(samples_path, separator="\t")
 # Ensuring no dup MCC ids
 assert samples["mcc_id"].unique().shape[0] == samples["mcc_id"].shape[0]
 # only looking at samples with bcrams
-samples = samples.filter(pl.col("bcram_path").is_not_null()).sample(5, seed=1235)
+samples = samples.filter(pl.col("bcram_path").is_not_null())
 # Indexed outs
 indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path in samples["bcram_path"]]
 
@@ -65,12 +65,13 @@ t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.
 mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 
 
+callables = [f"{out_path}/callable/{kind}/{mcc_id}.callable.bed" for kind in ["mdepth", "gvcf"] for mcc_id in samples["mcc_id"]]
 # callable chunks
 #callable_chunks_out = expand(f"{out_path}/callable/all.{{chunk}}.callable.bed", chunk=chunk_prefixes)
 
 
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + [f"{out_path}/callable/mdepth/all.callable.bed", f"{out_path}/callable/gvcf/all.callable.bed"]#+ acc_out #+ indexed_outs 
+    input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + callables+ [f"{out_path}/callable/mdepth/all.callable.bed"]#, f"{out_path}/callable/gvcf/all.callable.bed"]#+ acc_out #+ indexed_outs 
 
 ## Processing of original VCF and B/CRAM files
 
@@ -159,7 +160,7 @@ rule callable_from_gvcf:
 ## Multi-intersection of callability masks
 rule chunk_callable:
     input: f"{out_path}/callable/{{kind}}/{{mcc_id}}.callable.bed"
-    output: f"{out_path}/callable/{{kind}}/{{mcc_id}}.{{chunk}}.callable.bed"
+    output: temp(f"{out_path}/callable/{{kind}}/{{mcc_id}}.{{chunk}}.callable.bed")
     wildcard_constraints: mcc_id="MCC[0-9]+"
     run:
         shell("bedtools intersect -a {input} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")

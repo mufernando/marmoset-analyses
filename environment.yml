@@ -42,3 +42,4 @@ dependencies:
       - papermill
       - polars
       - networkx
+      - git+https://github.com/popgenmethods/smcpp
