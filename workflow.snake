@@ -30,17 +30,6 @@ samples_path = "data/meta/samples_bcram_gvcf.tsv"
 path_to_fasta = "data/ref/calJac4.fa"
 path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
 
-## Chunking genome
-chunk_size = 100_000_000
-chunk_out_path = f"{out_path}/chunks/"
-## TODO: just run this once
-#if os.path.exists(chunk_out_path):
-#    shutil.rmtree(chunk_out_path)
-#os.makedirs(chunk_out_path)
-#os.system(f"./scripts/split_genome.sh {chunk_size} {path_to_fasta}.fai {chunk_out_path}")
-# list files in chunk_out_path
-chunk_files = [f for f in os.listdir(chunk_out_path) if os.path.isfile(os.path.join(chunk_out_path, f))]
-chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
 
 # Read chrom sizes metadata
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
@@ -80,18 +69,13 @@ ibis_out = [f"{out_path}/ibis/{chrom}_{config['name']}.seg" for chrom in chrom_s
 ibis_coef_out = [f"{out_path}/ibis/all_{config['name']}.maplen.tsv", f"{out_path}/ibis/all_{config['name']}.coef"]
 king_out = [f"{out_path}/king/all_{config['name']}.seg", f"{out_path}/king/all_{config['name']}.kin", f"{out_path}/king/all_{config['name']}.kin0", f"{out_path}/king/all_{config['name']}.segments.gz"]
 
-# callable chunks
-callable_chunks_out = expand(f"{out_path}/callable/all.{{chunk}}.callable.bed", chunk=chunk_prefixes)
-
 
 rule all:
     input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out 
 
-
-
 ## Processing the VCF file
 rule split_fix_missing_index:
-    input: config["vcf_path"], f"{config['vcf_path']}.tbi", ancient(f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt") #TODO: Remove this
+    input: config["vcf_path"], f"{config['vcf_path']}.tbi", f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     run:
         shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 2 -Ob -r {wildcards.chrom} {input[0]} -o {output}.tmp")
@@ -185,7 +169,7 @@ rule vcf_to_plink_for_relatedness:
     run:
         out = os.path.splitext(output["bed"])[0]
         # NOTE: only keeping variants that passed ALL filters or only failed MAX_R2 (LD pruning)
-        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} -Ob -o {out}.bcf")
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\" | FILTER=\"MIS15\"' {input} -Ob -o {out}.bcf")
         shell("plink --bcf {out}.bcf --allow-extra-chr --make-bed --out {out}")
         shell("rm {out}.bcf")
 
@@ -280,6 +264,57 @@ rule run_king:
         for f in output:
             if not os.path.exists(f):
                 open(f, 'a').close()
+
+rule get_unrelated_set:
+    input: f"{out_path}/ibis/all_{config['name']}.coef"
+    output: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+    run:
+        ftemp = tempfile.NamedTemporaryFile()
+        shell("papermill scripts/find_unrelated_set.ipynb {ftemp.name} -p path_ibis_out {input[0]} -p path_independent_out {output[0]}")
+
+
+## SMC stuff
+
+rule filter_for_vcf2smc:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz"
+    run:
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} -Oz -o {output}")
+
+
+rule vcf2smc:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz", f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+    output: f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz"
+    container: "docker://terhorst/smcpp:latest"
+    shell:
+        "smc++ vcf2smc -d {wildcards.dsample} {wildcards.dsample} {input[0]} {output} {wildcards.chrom} Pop1:$(paste -sd, {input[1]})" #-m MISSING.bed
+
+checkpoint check_unrelated_and_mosdepth:
+    input: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv"
+    output: touch(f"{out_path}/.checked_unrelated_and_mosdepth_tables.touch")
+
+def aggregate_smc_estimate_inputs(wildcards):
+    checkpoints.check_unrelated.get()
+    mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
+    distinguished_samples = mdepth.filter(pl.col("column_1")=="total", pl.col("column_7").is_in(indep_samples)).sort("column_4",descending=True)["column_7"][:1].to_list()[:5]
+    return expand(f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz", chrom=chrom_sizes["chromosome"], dsample=distinguished_samples)
+
+rule smc_estimate:
+    input: aggregate_smc_estimate_inputs
+    output: f"{out_path}/smc/{config['name']}/model.final.json"
+    container: "docker://terhorst/smcpp:latest"
+    params: mut_rate=1.25e-8
+    resources: threads=2
+    shell:
+        "smc++ estimate --cores {resources.threads} -o {output} {params.mut_rate} {input}"
+
+rule smc_plot:
+    input: f"{out_path}/smc/{config['name']}/model.final.json"
+    output: f"{out_path}/smc/{config['name']}/model.final.pdf"
+    container: "docker://terhorst/smcpp:latest"
+    shell:
+        "smc++ plot {output} {input}"
+
 ## TODO:
 ## per-sample heterozigosity based on bcftools .vchk and output/mask/summaries
 # TODO: look at VAF dist per individual -- insights into twin sib contamination?

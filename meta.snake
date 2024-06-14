@@ -2,14 +2,41 @@ import sgkit
 import os
 
 ref_files = ["data/ref/calJac4.chrom.sizes", "data/ref/calJac4.fa", "data/ref/calJac4.fa.masked"]
-mcc_tables = ["data/meta/demography.tsv", "data/meta/genomics.tsv"]
+mcc_tables = ["data/meta/demography.tsv" , "data/meta/genomics.tsv", "data/meta/full_demography.tsv"]
 prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv"]
 ped_plot = ["output/pedigrees/plotted_pedigrees.ipynb"]
 bams_and_crams = ["data/meta/bams_in_primeseq.tsv", "data/meta/crams_in_primeseq.tsv"]
 linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
+sdust = "data/ref/calJac4.sdust.bed"
+genmap = "data/ref/calJac4.sorted_mappability.bg"
 
 rule all:
-    input: ref_files + bams_and_crams + mcc_tables + prime_tables + ped_plot + linked_samples
+    input: ref_files + bams_and_crams + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap]
+
+rule sdust:
+    input: ref_files[1]
+    output: "data/ref/calJac4.sdust.bed"
+    shell: "sdust {input} > {output}"
+
+rule genmap:
+    input:
+        ref = ref_files[1]
+    output:
+        bg = temp("data/ref/calJac4.genmap.bedgraph"),
+        sorted_bg = "data/ref/calJac4.sorted_mappability.bg"
+    params:
+        kmer = 150,
+        indir = "data/ref/calJac4_genmap_index",
+        outdir = "data/ref/"
+    resources: threads=2
+    shell:
+        # snakemake creates the output directory before the shell command, but genmap doesnt like this. so we remove the directory first.
+        """
+        export TMPDIR=/mnt/scratch/rodrigmu
+        rm -rf {params.indir} && genmap index -F {input.ref} -I {params.indir}
+        genmap map -K {params.kmer} -E 0 -I {params.indir} -O {params.outdir} -bg -T {resources.threads}
+        sort -k1,1 -k2,2n {output.bg} > {output.sorted_bg} 2>> {log}
+        """
 
 rule get_ref:
     output: ref_files
@@ -34,7 +61,7 @@ rule fetch_mcc_tables:
     input: "scripts/fetch_mcc_tables.R"
     output: mcc_tables
     shell:
-        "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]}"
+        "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]} {output[2]}"
 
 rule fetch_prime_tables:
     input: "scripts/fetch_prime_tables.R"
@@ -43,7 +70,7 @@ rule fetch_prime_tables:
         "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]}"
 
 rule link_samples_to_files:
-    input: prime_tables, mcc_tables, bams_and_crams, "scripts/link_samples_to_files.ipynb"
+    input: prime_tables, mcc_tables[:2], bams_and_crams, "scripts/link_samples_to_files.ipynb"
     output: "data/meta/samples_bcram_gvcf.tsv"
     shell:
         "papermill scripts/link_samples_to_files.ipynb data/meta/linked_samples_to_files.ipynb"

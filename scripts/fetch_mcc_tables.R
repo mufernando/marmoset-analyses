@@ -2,7 +2,7 @@
 
 args = commandArgs(trailingOnly=TRUE)
 
-stopifnot(length(args) == 2)
+stopifnot(length(args) == 3)
 
 library(Rlabkey)
 library(readr)
@@ -21,6 +21,21 @@ demography_dataset <- labkey.selectRows(
     containerFilter=NULL, 
     colNameOpt="rname"
 )
+
+full_demography_dataset <- labkey.selectRows(
+    baseUrl="https://mcc.ohsu.edu", 
+    folderPath="/data/Colonies", 
+    schemaName="mcc", 
+    queryName="aggregatedDemographics", 
+    viewName="", 
+    colSelect="Id,originalId,species,gender,birth,death,colony,source,dam,originalDam,sire,originalSire,mostRecentWeight,calculated_status,u24_status,mostRecentDeparture,availability,current_housing_status,infant_history,fertility_status,medical_history,usage_current,usage_future,breeding_partner_id,date_of_observations", 
+    colSort="-Id", 
+    colFilter=NULL, 
+    containerFilter=NULL, 
+    colNameOpt="rname"
+)
+
+
 genomics_dataset <- labkey.selectRows(
     baseUrl="https://mcc.ohsu.edu", 
     folderPath="/AnimalData", 
@@ -36,3 +51,4 @@ genomics_dataset <- labkey.selectRows(
 
 write_tsv(demography_dataset, args[1])
 write_tsv(genomics_dataset, args[2])
+write_tsv(full_demography_dataset, args[3])
