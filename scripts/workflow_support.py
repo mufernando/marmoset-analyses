@@ -3,6 +3,24 @@ import tqdm
 from joblib import Parallel
 
 
+def read_admixture_cv(file_path):
+    K_values = []
+    CV_errors = []
+    
+    with open(file_path, 'r') as file:
+        for line in file:
+            parts = line.split(':')
+            K_part = parts[0].strip()
+            CV_part = parts[1].strip()
+            
+            K = int(K_part.split('=')[1].strip()[:-1])
+            CV_error = float(CV_part)
+            
+            K_values.append(K)
+            CV_errors.append(CV_error)
+    
+    return K_values, CV_errors
+
 class ParallelTqdm(Parallel):
     """joblib.Parallel, but with a tqdm progressbar
     from gist: https://gist.github.com/tsvikas/5f859a484e53d4ef93400751d0a116de

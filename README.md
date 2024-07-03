@@ -1,0 +1,1 @@
+snakemake -c 10 --snakefile workflow.snake --configfile config/mcc_746_kray_filtered.yaml --printshellcmds --nolock --use-singularity --singularity-args "\"--bind /home/users/rodrigmu/mprojects/marmoset-analyses\"" --until output/vcfs/chr21_mcc-746-kray-filtered.filtered.vcf.gz.tbi
