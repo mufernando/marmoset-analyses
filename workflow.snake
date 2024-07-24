@@ -74,8 +74,11 @@ smc_out = [f"{out_path}/smc/{config['name']}/model.final.pdf"]
 admix_out = [f"{out_path}/admixture/all_pruned_unrelated_{config['name']}_{K}.out" for K in range(1, 9)] 
 admix_cv_out = [f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.pdf"]
 
+## Zarr ACC masks
+zarr_acc_out = [f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{chrom}" for chrom in chrom_sizes["chromosome"]]
+
 rule all:
-    input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out + smc_out + admix_cv_out
+    input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out + smc_out + admix_cv_out #+ zarr_acc_out
 
 ## Processing the VCF file
 rule split_fix_missing_index:
@@ -86,8 +89,8 @@ rule split_fix_missing_index:
         shell("bcftools +setGT {output}.tmp -Ob -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
         shell("bcftools +fill-tags {output}.tmp2 -Ob -o {output}.tmp3 -- -t all")
         #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
-        #shell("bcftools view {output}.tmp3 | bcftools filter -s MAC5 -e'MAC<5' -m + - | bcftools filter -s MIS15 -e'F_MISSING>0.15' -m + -Ob -o {output}.tmp4 -")
-        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp3 -Oz -o {output}") # default win size is 100kb
+        shell("bcftools view {output}.tmp3 | bcftools filter -s MAC5 -e'MAC<5' -m + -Ob -o {output}.tmp4 -")#- | bcftools filter -s MIS15 -e'F_MISSING>0.15' -m + -Ob -o {output}.tmp4 -")
+        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp4 -Oz -o {output}") # default win size is 100kb
         shell("rm {output}.tmp")
         shell("rm {output}.tmp2")
         shell("rm {output}.tmp3")
@@ -175,9 +178,9 @@ rule vcf_to_plink:
     run:
         out = os.path.splitext(output["bed"])[0]
         if wildcards.ld_prune != "pruned":
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\" | FILTER=\"MIS15\"'
+            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"'# | FILTER=\"MIS15\"'
         else:
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MIS15\"'
+            filter_condition = 'FILTER=\"PASS\"'# | FILTER=\"MIS15\"'
         shell("bcftools view -i '{filter_condition}' {input} -Ob -o {out}.bcf")
         shell("plink --bcf {out}.bcf --allow-extra-chr --make-bed --out {out}")
         shell("rm {out}.bcf")
@@ -208,9 +211,9 @@ rule concat_vcfs_and_convert_to_plink:
         tmp_vcf = f"{concat_vcf}.tmp"
         shell("bcftools concat -Ob -o {tmp_vcf} {input.vcfs}")
         if wildcards.ld_prune != "pruned":
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\" | FILTER=\"MIS15\"'
+            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"'# | FILTER=\"MIS15\"'
         else:
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MIS15\"'
+            filter_condition = 'FILTER=\"PASS\"'# | FILTER=\"MIS15\"'
         out = os.path.splitext(output["bed"])[0]
         shell("bcftools view -i '{filter_condition}' {tmp_vcf} -Ob -o {concat_vcf}")
         shell("rm {tmp_vcf}")
@@ -220,23 +223,31 @@ rule concat_vcfs_and_convert_to_plink:
         shell(f"plink --bcf {concat_vcf} --allow-extra-chr --make-bed --out {out}")
         shell(f"rm {concat_vcf}")
 
-## Accessibility mask from mosdepth output
-#rule create_sample_mask_zarr:
-#    output: directory(f"output/masks/{{mcc_id}}.zarr")
-#    run:
-#        root = zarr.open(output[0], mode='w')
 
 rule create_acc_mask:
-    input: f"output/masks/{{mcc_id}}.zarr", f"output/mosdepth/{{mcc_id}}.quantized.bed.gz", f"output/mosdepth/all_summary_{config['name']}.tsv"
-    output: directory(f"output/masks/{{mcc_id}}.zarr/{{chrom}}"), f"{out_path}/masks/summaries/{{chrom}}/{{mcc_id}}_{{chrom}}_call-summary.tsv"
-    resources: threads=2
+    input: "output/callable/gvcf/intersect_mappable_callable.bed"
+    output: directory(f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{{chrom}}"), touch(f"output/masks/gvcf/{config['name']}_{{chrom}}.done")
+    resources: threads=1
     run:
-        mcc_id = wildcards.mcc_id
+        output_path = f"output/masks/gvcf/mappable_callable_{config['name']}.zarr"
+        root = zarr.open(output_path, mode='w')
         file = tempfile.NamedTemporaryFile()
         note_out = file.name
-        callability_summary_path = f"{out_path}/masks/summaries/{mcc_id}_call-summary.tsv"
-        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p sample_name {mcc_id} -p bed_path {input[1]} -p path_mosdepth_summary {input[2]} -p callability_summary_path {callability_summary_path} -p call_chrom_summary_path {output[1]} -p output_path {input[0]} -p num_cores {resources.threads}")
+        shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p bed_path {input[0]} -p output_path {output_path}")
         file.close()
+
+## Plink ROH
+rule plink_roh:
+    input:
+        bed=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.bed",
+        fam=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.fam",
+        bim=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.bim"
+    output:
+        roh=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.hom"
+    run:
+        prefix = os.path.splitext(input["bed"])[0]
+        out = os.path.splitext(output["roh"])[0]
+        shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 100 --homozyg-kb 1000 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 1 --homozyg-window-missing 5 --out {out}")
 
 ## Relatedness (IBIS, ESRA, PRIMUS?)
 
@@ -316,19 +327,38 @@ rule index_for_vcf2smc:
 
 rule missing_mask:
     input: f"all.callable.mappable.bed", f"data/ref/chroms.bed"
-    output: f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed"
+    output: f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz"
     run:
         intermediate_file = f"{out_path}/missing_mask/{wildcards.chrom}_chrom.bed"
         shell("grep -w {wildcards.chrom} data/ref/chroms.bed > {intermediate_file}")
-        shell("bedtools subtract -a {intermediate_file} -b all.callable.mappable.bed > {output}")
-        shell("rm {intermediate_file}")
+        out = f"{out_path}/missing_mask/{wildcards.chrom}_{config['name']}.missing_mask.bed"
+        shell("bedtools subtract -a {intermediate_file} -b all.callable.mappable.bed > {out}")
+        shell("bgzip {out}")
+        #shell("rm {intermediate_file}")
+        shell("tabix -p bed {output}")
+
+rule clea_unrelated_set:
+    input: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+    output: f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt"
+    run:
+        demo = pl.read_csv("data/meta/full_demography.tsv", separator="\t", null_values="NA", infer_schema_length=10000)
+        demo = demo.filter((pl.col("source") == "CLEA") | (pl.col("source") == "CIEA"))
+        clea_samples = demo["id"].to_list()
+        indep_samples_df = pl.read_csv(input[0], has_header=False, separator="\t")
+        indep_samples = indep_samples_df[indep_samples_df.columns[0]].to_list()
+        intersected_samples = list(set(clea_samples) & set(indep_samples))
+        print(f"Number of CLEA samples: {len(clea_samples)}", flush=True)
+        print(f"Number of unrelated samples: {len(indep_samples)}", flush=True)
+        print(f"Number of intersected samples: {len(intersected_samples)}", flush=True)
+        with open(output[0], "w") as f:
+            f.write("\n".join(intersected_samples))
 
 rule vcf2smc:
     input: 
         vcf=f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz", 
-        unrelated_samples=f"{out_path}/ibis/unrelated-samples_{config['name']}.txt",
+        unrelated_samples=f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt",
         tbi=f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz.tbi",
-        mis=f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed"
+        mis=f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz"
     output: 
         smc=f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz"
     container: "docker://terhorst/smcpp:latest"
@@ -348,43 +378,39 @@ rule vcf2smc:
         smc++ vcf2smc -d {wildcards.dsample} {wildcards.dsample} {input.vcf} {output.smc} {wildcards.chrom} Pop1:$unrelated_samples -m {input.mis}
         """
 
-checkpoint check_unrelated_and_mosdepth:
-    input: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv"
-    output: touch(f"{out_path}/.checked_unrelated_and_mosdepth_tables.touch")
+checkpoint wait_for_clea_unrelated_set:
+    input: f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt"
+    output: touch(f"{out_path}/.checked_clea_unrelated_set.touch")
 
 def aggregate_smc_estimate_inputs(wildcards):
-    checkpoints.check_unrelated_and_mosdepth.get()
+    print(checkpoints.wait_for_clea_unrelated_set.get().output, flush=True)
+    checkpoints.wait_for_clea_unrelated_set.get()
+    clea_unrelated_fname = f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt"
     
     # Read the mosdepth summary file
     mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
     
     # Read the unrelated samples file
-    indep_samples_df = pl.read_csv(f"{out_path}/ibis/unrelated-samples_{config['name']}.txt", has_header=False, separator="\t")
+    try:
+        clea_unrelated_df = pl.read_csv(clea_unrelated_fname, has_header=False, separator="\t")
+        clea_unrelated_samples = clea_unrelated_df[clea_unrelated_df.columns[0]].to_list()
 
-    # Read demo
-    demo = pl.read_csv("data/meta/full_demography.tsv", separator="\t", null_values="NA", infer_schema_length=10000)
-    demo = demo.filter((pl.col("source") == "CIEA") | (pl.col("source") == "CLEA"))
-    clea_samples = demo.filter(pl.col("source") == "CLEA")["id"].to_list()
+        print(f"Number of CLEA unrelated samples: {len(clea_unrelated_samples)}", flush=True)
+        # Filter and sort the mosdepth DataFrame
+        distinguished_samples = mdepth.filter(
+            (pl.col("column_1") == "total") & (pl.col("column_7").is_in(clea_unrelated_samples))
+        ).sort("column_4", descending=True)["column_7"][:2].to_list() #picking the two samples with highest depth
     
-    # Debugging: Print the column names
-    print(indep_samples_df.columns)
-    
-    # Assuming the first column contains the sample IDs
-    indep_samples = indep_samples_df[indep_samples_df.columns[0]].to_list()
-
-    # Intersect clea_samples and indep_samples
-    intersected_samples = list(set(clea_samples) & set(indep_samples))
-    print(f"Number of intersected samples: {len(intersected_samples)}; number of unrelated: {len(indep_samples)}; Number of CLEA: {len(clea_samples)}; Intersected samples: {intersected_samples}")
-    # Filter and sort the mosdepth DataFrame
-    distinguished_samples = mdepth.filter(
-        (pl.col("column_1") == "total") & (pl.col("column_7").is_in(intersected_samples))
-    ).sort("column_4", descending=True)["column_7"][:2].to_list()
-    
-    return expand(f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz", chrom=chrom_sizes["chromosome"], dsample=distinguished_samples)
+        return expand(f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz", chrom=chrom_sizes["chromosome"], dsample=distinguished_samples)
+    except:
+        return clea_unrelated_fname
 
 rule smc_estimate:
-    input: aggregate_smc_estimate_inputs
-    output: out_dir=directory(f"{out_path}/smc/{config['name']}"), model_json=f"{out_path}/smc/{config['name']}/model.final.json"
+    input:
+        aggregate_smc_estimate_inputs
+    output: 
+        out_dir=directory(f"{out_path}/smc/{config['name']}"), 
+        model_json=f"{out_path}/smc/{config['name']}/model.final.json"
     container: "docker://terhorst/smcpp:latest"
     params: mut_rate=1.25e-8
     resources: threads=8

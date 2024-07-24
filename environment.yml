@@ -33,6 +33,7 @@ dependencies:
   - r-igraph
   - r-remotes
   - r-qpdf
+  - r-genlib
   - pip:
       - numpy
       - bio2zarr

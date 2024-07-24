@@ -1,0 +1,31 @@
+rule pyrho_make_table:
+    output: f"{out_path}/pyrho/lookup_table.txt"
+    params: n=40, mu=1e-8
+    resources: threads=8
+    run:
+        # find number of genomes to use
+        N = 99
+        # find epoch times and popsizes
+        epoch_times_str = ""
+        pop_sizes_str = ""
+        shell("pyrho make_table --samplesize {params.n} --approx  --moran_pop_size {N} --numthreads {resources.threads} --mu {params.mu} --outfile {ouput} --popsizes {pop_sizes_str} --epochtimes {epoch_times_str}")
+
+rule pyrho_hyperparam:
+    input: f"{out_path}/pyrho/lookup_table.txt"
+    output: f"{out_path}/pyrho/hyperparam.txt"
+    params: n=40, mu=1e-8
+    run:
+        epoch_times_str = ""
+        pop_sizes_str = ""
+        shell("pyrho hyperparam --samplesize {params.n} --tablefile {input} --mu {params.mu} --ploidy 2 --popsizes {pop_sizes_str} --epochtimes {epoch_times_str}  --outfile {output}")
+
+rule pyrho_optimize:
+    input: vcf= f"{{chrom}}",hyperparam=f"{out_path}/pyrho/hyperparam.txt", lookup=f"{out_path}/pyrho/lookup_table.txt"
+    output: f"{out_path}/pyrho/optimized.txt"
+    resources: threads=8
+    run:
+        # TODO:INPUT CANNOT HAVE A LOT OF MISSINGNESS
+        # read input.hyperparam and get windowsize and blockpenalty
+        windowsize = str(99)
+        blockpenalty = str(99)
+        shell("pyrho optimize --vcffile {input.vcf} --windowsize {windowsize} --blockpenalty {blockpenalty} --tablefile {input.lookup} --ploidy 2 --outfile {output} --numthreads {resources.threads} --fast-missing")

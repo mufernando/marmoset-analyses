@@ -3,15 +3,15 @@ import os
 
 ref_files = ["data/ref/calJac4.chrom.sizes", "data/ref/calJac4.fa", "data/ref/calJac4.fa.masked"]
 mcc_tables = ["data/meta/demography.tsv" , "data/meta/genomics.tsv", "data/meta/full_demography.tsv"]
-prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv"]
+prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv", "data/meta/prime_alignments.tsv"]
 ped_plot = ["output/pedigrees/plotted_pedigrees.ipynb"]
-bams_and_crams = ["data/meta/bams_in_primeseq.tsv", "data/meta/crams_in_primeseq.tsv"]
 linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
 sdust = "data/ref/calJac4.sdust.bed"
 genmap = "data/ref/calJac4.sorted_mappability.bg"
+mappable_bed = "data/ref/calJac4.mappable.bed"
 
 rule all:
-    input: ref_files + bams_and_crams + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap]
+    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"]
 
 rule sdust:
     input: ref_files[1]
@@ -28,14 +28,25 @@ rule genmap:
         kmer = 150,
         indir = "data/ref/calJac4_genmap_index",
         outdir = "data/ref/"
-    resources: threads=2
+    resources: threads=8
     shell:
         # snakemake creates the output directory before the shell command, but genmap doesnt like this. so we remove the directory first.
+        #        rm -rf {params.indir} && genmap index -F {input.ref} -I {params.indir}
         """
         export TMPDIR=/mnt/scratch/rodrigmu
-        rm -rf {params.indir} && genmap index -F {input.ref} -I {params.indir}
         genmap map -K {params.kmer} -E 0 -I {params.indir} -O {params.outdir} -bg -T {resources.threads}
-        sort -k1,1 -k2,2n {output.bg} > {output.sorted_bg} 2>> {log}
+        sort -k1,1 -k2,2n {output.bg} > {output.sorted_bg}
+        """
+
+rule mappable_bed:
+    input: "data/ref/calJac4.sorted_mappability.bg"
+    output: "data/ref/calJac4.mappable.bed"
+    params: map_threshold=1, map_merge=100, tmp_map="data/ref/calJac4.tmp_map.bg"
+    shell: 
+        """
+        awk '$4 >= {params.map_threshold} {{print $1 "\t" $2 "\t" $3}}' {input} > {params.tmp_map}
+        bedtools sort -i {params.tmp_map} | bedtools merge -d {params.map_merge} -i - > {output}
+        rm {params.tmp_map}
         """
 
 rule get_ref:
@@ -51,11 +62,11 @@ rule get_ref:
         shell("gzip -d {output[2]}")
         shell("samtools faidx {output[2]}")
 
-rule get_bams_and_crams:
-    output: bams_and_crams
-    shell:
-        'find "/home/groups/ConradLab/primeseq" -name "*.bam" | grep "primeseq/11/" > {output[0]}'
-        ' && find "/home/groups/ConradLab/primeseq" -name "*.cram" > {output[1]}'
+rule chroms_bed:
+    input: "data/ref/calJac4.chrom.sizes"
+    output: "data/ref/chroms.bed"
+    run: 
+        shell("awk '{{print $1 \"\t0\t\" $2}}' {input} > {output}")
 
 rule fetch_mcc_tables:
     input: "scripts/fetch_mcc_tables.R"
@@ -67,14 +78,14 @@ rule fetch_prime_tables:
     input: "scripts/fetch_prime_tables.R"
     output: prime_tables
     shell:
-        "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]}"
+        "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]} {output[2]}"
 
 rule link_samples_to_files:
-    input: prime_tables, mcc_tables[:2], bams_and_crams, "scripts/link_samples_to_files.ipynb"
+    input: prime_tables, mcc_tables[:2], "scripts/link_samples_to_files.ipynb"
     output: "data/meta/samples_bcram_gvcf.tsv"
     shell:
         "papermill scripts/link_samples_to_files.ipynb data/meta/linked_samples_to_files.ipynb"
-        " -p df_out_path {output[0]} -p prime_gvcfs_path {input[1]} -p genomics_path {input[3]} -p demography_path {input[2]} -p crams_path {input[5]} -p bams_path {input[4]}"
+        " -p df_out_path {output[0]} -p prime_gvcfs_path {input[1]} -p genomics_path {input[4]} -p alignments_path {input[2]} -p demography_path {input[3]}"
 
 rule run_ped_ipynb:
     input: mcc_tables[0], linked_samples[0], prime_tables[0], "scripts/plot_pedigrees.ipynb"

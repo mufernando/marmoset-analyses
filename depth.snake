@@ -32,18 +32,7 @@ path_to_fasta = "data/ref/calJac4.fa"
 path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
 
 ## Chunking genome
-chunk_size = 100_000_000
 chunk_out_path = f"{out_path}/chunks/"
-
-# TODO: just run this once
-#if os.path.exists(chunk_out_path):
-#    shutil.rmtree(chunk_out_path)
-#os.makedirs(chunk_out_path)
-#os.system(f"./scripts/split_genome.sh {chunk_size} {path_to_fasta}.fai {chunk_out_path}")
-# list files in chunk_out_path
-
-chunk_files = [f for f in os.listdir(chunk_out_path) if os.path.isfile(os.path.join(chunk_out_path, f))]
-chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
 
 # Read chrom sizes metadata
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
@@ -64,14 +53,10 @@ indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path
 t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt"
 mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 
-
-#callables = [f"{out_path}/callable/{kind}/{mcc_id}.callable.bed" for kind in ["mdepth", "gvcf"] for mcc_id in samples["mcc_id"]]
-# callable chunks
-#callable_chunks_out = expand(f"{out_path}/callable/all.{{chunk}}.callable.bed", chunk=chunk_prefixes)
-
+out_low_cov = f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
 
 rule all:
-    input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + [f"{out_path}/callable/mdepth/all.callable.bed", f"{out_path}/callable/gvcf/all.callable.bed", f"{out_path}/callable/gvcf/intersect_mappable_callable.bed"]#+ acc_out #+ indexed_outs 
+    input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + [f"{out_path}/callable/gvcf/all.callable.bed", f"{out_path}/callable/gvcf/intersected.mappable.callable.bed"] + [out_low_cov] #+ acc_out #+ indexed_outs 
 
 ## Processing of original VCF and B/CRAM files
 
@@ -128,7 +113,7 @@ rule concat_mosdepth_globaldist:
 rule define_low_coverage_samples:
     input: f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/vcfs/initial_samples_{config['name']}.tsv"
     output: f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
-    params: cov_threshold=12
+    params: cov_threshold=10
     run:
         mdepth = pl.read_csv(input[0], has_header=False, separator="\t")
         vcf_samples = pl.read_csv(input[1], has_header=False, new_columns=["sample"])
@@ -142,15 +127,15 @@ rule define_low_coverage_samples:
 rule callable_from_mosdepth:
     input: f"{out_path}/mosdepth/{{mcc_id}}.quantized.bed.gz"
     output: f"{out_path}/callable/mdepth/{{mcc_id}}.callable.bed"
-    wildcard_constraints: mcc_id="MCC[0-9]+"
+    wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+"
     run:
         shell("zgrep -E '5:170$' {input} > {output}")
 
 rule callable_from_gvcf:
     input: lambda wildcards: get_element_from_df(wildcards.mcc_id, samples, target_col="gvcf_path", key_col="mcc_id")
-    output: temp(f"{out_path}/callable/gvcf/{{mcc_id}}.callable.bed")
-    params: gq_threshold=30, dp_lower_bound=9, dp_upper_bound_multiplier=3
-    wildcard_constraints: mcc_id="MCC[0-9]+"
+    output: f"{out_path}/callable/gvcf/{{mcc_id}}.callable.bed"
+    params: gq_threshold=20, dp_lower_bound=9, dp_upper_bound_multiplier=3
+    wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+"
     run:
         file1 = tempfile.NamedTemporaryFile(suffix=".vcf", dir="/home/groups/WallLab/rodrigmu")
         file2 = tempfile.NamedTemporaryFile(suffix=".bed", dir="/home/groups/WallLab/rodrigmu")
@@ -164,13 +149,21 @@ rule callable_from_gvcf:
         shell("./scripts/gvcf_to_bed.awk {file1.name} > {file2.name}")
         shell("bedtools merge -i {file2.name} > {output}")
 
+checkpoint create_chunks:
+    input: path_to_fasta
+    output: touch(f"{chunk_out_path}.make_chunks")
+    params: chunk_size=100_000_000
+    run:
+        os.system(f"./scripts/split_genome.sh {params.chunk_size} {input}.fai {chunk_out_path}")
+
 ## Multi-intersection of callability masks
 rule chunk_callable:
-    input: f"{out_path}/callable/{{kind}}/{{mcc_id}}.callable.bed"
+    input: f"{out_path}/callable/{{kind}}/{{mcc_id}}.callable.bed", f"{chunk_out_path}.make_chunks"
     output: f"{out_path}/callable/{{kind}}/{{mcc_id}}.{{chunk}}.callable.bed"
-    wildcard_constraints: mcc_id="MCC[0-9]+"
+    wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+"
     run:
-        shell("bedtools intersect -a {input} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
+        print(f"bedtools intersect -a {input[0]} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
+        shell("bedtools intersect -a {input[0]} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
 
 rule multiinterchunked_callable:
     input: beds=[f"{out_path}/callable/{{kind}}/{mcc_id}.{{chunk}}.callable.bed" for mcc_id in samples["mcc_id"]], low_cov = f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
@@ -186,9 +179,14 @@ rule multiinterchunked_callable:
         print(f'bedtools multiinter -i {in_files_str} | awk \'$4 > {params.num_cov_genomes}\' > {output[0]}')
         shell("bedtools multiinter -i {in_files_str} | awk 'BEGIN {{OFS=\"\\t\"}} $4 > {params.num_cov_genomes} {{print $1, $2, $3, $4}}' > {output[0]}")
 
+def aggregate_all_callable_chunks(kind):
+    checkpoints.create_chunks.get()
+    chunk_files = [f for f in os.listdir(chunk_out_path) if (os.path.isfile(os.path.join(chunk_out_path, f)) and (not f.startswith(".")))]
+    chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
+    return [f"{out_path}/callable/{kind}/all.{chunk}.callable.bed" for chunk in chunk_prefixes]
 
 rule all_callable_mask:
-    input: [f"{out_path}/callable/{{kind}}/all.{chunk}.callable.bed" for chunk in chunk_prefixes]
+    input: lambda wildcards: aggregate_all_callable_chunks(wildcards.kind)
     output: f"{out_path}/callable/{{kind}}/all.callable.bed", f"{out_path}/callable/{{kind}}/all.callable.coverage.bed"
     run:
         file1 = tempfile.NamedTemporaryFile(dir="/mnt/scratch/rodrigmu/marmoset-analyses")
@@ -202,6 +200,9 @@ rule all_callable_mask:
 
 rule mappable_and_callable_mask:
     input: f"{out_path}/callable/{{kind}}/all.callable.bed", "data/ref/calJac4.mappable.bed"
-    output: f"{out_path}/callable/{{kind}}/intersect_mappable_callable.bed"
+    output: f"{out_path}/callable/{{kind}}/intersected.mappable.callable.bed", f"{out_path}/callable/{{kind}}/all.mappable.callable.coverage.bed"
     run:
         shell("bedtools intersect -a {input[0]} -b {input[1]} > {output[0]}")
+        shell("awk '{{print $1 \"\t0\t\" $2}}' data/ref/calJac4.chrom.sizes > chroms.bed")
+        shell("bedtools coverage -a chroms.bed -b {output[0]} > {output[1]}")
+        shell("rm chroms.bed")
