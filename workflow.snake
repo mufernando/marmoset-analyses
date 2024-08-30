@@ -11,15 +11,6 @@ import altair as alt
 sys.path.insert(1, './scripts')
 from workflow_support import *
 
-def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
-    """
-    Get the value of a column from a DataFrame where the key column matches the key.
-    """
-    sub = df.filter(pl.col(key_col) == key)
-    assert sub.shape[0] == 1
-    return sub[target_col][0]
-
-
 # Config
 configfile: "config/mcc_746_kray.yaml"
 
@@ -35,7 +26,7 @@ chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr1","chr19", "chr20", "chr21"]))
+).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr3", "chr10", "chr20"]))#(["chr1","chr19", "chr20", "chr21"]))
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -61,7 +52,7 @@ all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
 for mcc_id in samples["mcc_id"]:
     output = f"{out_path}/masks/{mcc_id}.zarr"
     root = zarr.open(output, mode='a')
-acc_out = [f"{out_path}/masks/{mcc_id}.zarr/{chrom}" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes.filter(pl.col("chromosome")=="chr21")["chromosome"]]
+acc_out = [f"{out_path}/masks/{mcc_id}.zarr/{chrom}" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes["chromosome"]]
 
 ## IBIS and KING
 ibis_out = [f"{out_path}/ibis/{chrom}_{config['name']}.seg" for chrom in chrom_sizes["chromosome"]]
@@ -77,24 +68,29 @@ admix_cv_out = [f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.
 ## Zarr ACC masks
 zarr_acc_out = [f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{chrom}" for chrom in chrom_sizes["chromosome"]]
 
+## Plink ROH out
+plink_roh_out = [f"{out_path}/plink/{chrom}_notpruned_{config['name']}.hom" for chrom in chrom_sizes["chromosome"]]
+
+# Polarized Zarr
+polarized_zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.polarized.zarr" for chrom in chrom_sizes["chromosome"]]
+
 rule all:
-    input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out + smc_out + admix_cv_out #+ zarr_acc_out
+    input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out + admix_cv_out + plink_roh_out + zarr_acc_out, polarized_zarr_out #+ smc_out
 
 ## Processing the VCF file
-rule split_fix_missing_index:
-    input: config["vcf_path"], f"{config['vcf_path']}.tbi", f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+rule split_vcf_and_filter:
+    input: config["vcf_path"], f"{config['vcf_path']}.tbi", ancient(f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt")
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.unfiltered.bcf"
     run:
-        shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 2 -Ob -r {wildcards.chrom} {input[0]} -o {output}.tmp")
-        shell("bcftools +setGT {output}.tmp -Ob -o {output}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
-        shell("bcftools +fill-tags {output}.tmp2 -Ob -o {output}.tmp3 -- -t all")
+        shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 2 -Ob -r {wildcards.chrom} {input[0]} -o {output[0]}.tmp")
+        shell("bcftools +setGT {output[0]}.tmp -Ob -o {output[0]}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
+        shell("bcftools +fill-tags {output[0]}.tmp2 -Ob -o {output[1]} -- -t all")
         #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
-        shell("bcftools view {output}.tmp3 | bcftools filter -s MAC5 -e'MAC<5' -m + -Ob -o {output}.tmp4 -")#- | bcftools filter -s MIS15 -e'F_MISSING>0.15' -m + -Ob -o {output}.tmp4 -")
-        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output}.tmp4 -Oz -o {output}") # default win size is 100kb
-        shell("rm {output}.tmp")
-        shell("rm {output}.tmp2")
-        shell("rm {output}.tmp3")
-        shell("rm {output}.tmp4")
+        shell("bcftools view {output[1]} | bcftools filter -s MAC5 -e'MAC<5' -m + -Ob - | bcftools filter -s MIS20 -e'F_MISSING>0.20' -m + -Ob -o {output[0]}.tmp3 -")
+        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output[0]}.tmp3 -Oz -o {output[0]}") # default win size is 100kb
+        shell("rm {output[0]}.tmp")
+        shell("rm {output[0]}.tmp2")
+        shell("rm {output[0]}.tmp3")
 
 rule samples_from_vcf:
     input: f"{out_path}/vcfs/chr20_{config['name']}.vcf.gz"
@@ -103,8 +99,10 @@ rule samples_from_vcf:
         shell(f"bcftools query -l {input} > {output}")
 
 rule index_chrom_vcf:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz.csi"
+    wildcard_constraints:
+        suffix="(|\.polarized)"
     run:
         shell("bcftools index {input}")
 
@@ -155,9 +153,29 @@ rule convert_to_zarr:
         shell(f"rm -r {exploded}")
 """
 
+rule polarize_vcf:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", "output/ancestral/{chrom}.swap_to_polarize.sorted.tsv.gz", f"{out_path}/ancestral/{{chrom}}.polarizable_snps.merged.sorted.bed.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.log"
+    run:
+        tmp_vcf = f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.tmp.noheader.polarized.vcf"
+        tmp_headed_vcf = f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.tmp.polarized.vcf"
+        header = f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.tmp.polarized.header"
+        shell("rm -f {output[1]}")
+        shell("echo 'Counts before:' > {output[1]}")
+        shell(f"bcftools +counts {input[0]} >> {output[1]}")
+        shell(f"bcftools view -h {input[0]} > {header}")
+        shell(f"bedtools intersect -a {input[0]} -b {input[2]} > {tmp_vcf}")
+        shell(f"cat {header} {tmp_vcf} > {tmp_headed_vcf}")
+        shell(f"echo 'Counts after:' >> {output[1]}")
+        shell(f"bcftools +counts {tmp_headed_vcf} >> {output[1]}")
+        shell(f"python scripts/swap_ref_alt.py {tmp_headed_vcf} {input[1]} {output[0]}")
+        shell(f"rm {tmp_headed_vcf}")
+
 rule convert_chr_to_zarr:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
-    output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}.zarr")
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz.csi"
+    output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.zarr")
+    wildcard_constraints:
+        suffix="(|\.polarized)"
     run:
         exploded = os.path.splitext(output[0])[0] + ".exploded"
         json = os.path.splitext(output[0])[0] + ".json"
@@ -225,12 +243,12 @@ rule concat_vcfs_and_convert_to_plink:
 
 
 rule create_acc_mask:
-    input: "output/callable/gvcf/intersect_mappable_callable.bed"
+    input: "output/callable/gvcf/intersected.mappable.callable.bed"
     output: directory(f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{{chrom}}"), touch(f"output/masks/gvcf/{config['name']}_{{chrom}}.done")
     resources: threads=1
     run:
         output_path = f"output/masks/gvcf/mappable_callable_{config['name']}.zarr"
-        root = zarr.open(output_path, mode='w')
+        root = zarr.open(output_path, mode='a')
         file = tempfile.NamedTemporaryFile()
         note_out = file.name
         shell("papermill scripts/bed_to_accessibility.ipynb {note_out} -p path_chroms {path_to_chrom_sizes} -p chrom {wildcards.chrom} -p bed_path {input[0]} -p output_path {output_path}")
@@ -246,8 +264,13 @@ rule plink_roh:
         roh=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.hom"
     run:
         prefix = os.path.splitext(input["bed"])[0]
-        out = os.path.splitext(output["roh"])[0]
-        shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 100 --homozyg-kb 1000 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 1 --homozyg-window-missing 5 --out {out}")
+        out = os.path.splitext(output["roh"])[0]+".tmp"
+        shell
+        #shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 100 --homozyg-kb 1000 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 1 --homozyg-window-missing 10 --out {out}")
+        shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 50 --homozyg-kb 300 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 3 --homozyg-window-missing 10 --homozyg-window-threshold 0.05 --out {out}")
+        # --homozyg-snp 50 --homozyg-kb 300 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 3 --homozyg-window-missing 10 --homozyg-window-threshold 0.05 from Ceballos 2018
+        shell(f"tr -s ' ' '\\t' < {out}.hom > {output.roh}")
+        shell(f"rm {out}.hom")
 
 ## Relatedness (IBIS, ESRA, PRIMUS?)
 
@@ -455,7 +478,7 @@ rule merge_and_plot_cv:
          tsv=f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.tsv",
          pdf=f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.pdf"
     run:
-        shell("rm tmp_cv_filtered.out")
+        shell("rm -f tmp_cv_filtered.out")
         for f in input:
             shell(f"grep -h CV {f} >> tmp_cv_filtered.out")
         k,cv = read_admixture_cv("tmp_cv_filtered.out")

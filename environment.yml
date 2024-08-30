@@ -12,7 +12,10 @@ dependencies:
   - plink
   - vcftools
   - bedtools
+  - gatk4
+  - picard
   - chunked-scatter
+  - newick_utils
   - jq
   - scikit-allel
   - zarr
@@ -23,6 +26,8 @@ dependencies:
   - ipykernel
   - matplotlib
   - altair-all
+  - umap-learn==0.5.4
+  - numba==0.58.1
   - r-mapproj
   - r-patchwork
   - r-maps
@@ -44,3 +49,6 @@ dependencies:
       - polars
       - networkx
       - ray
+      - pastml
+      - protopunica
+      - hmmlearn

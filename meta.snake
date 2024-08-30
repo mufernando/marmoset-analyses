@@ -4,6 +4,7 @@ import os
 ref_files = ["data/ref/calJac4.chrom.sizes", "data/ref/calJac4.fa", "data/ref/calJac4.fa.masked"]
 mcc_tables = ["data/meta/demography.tsv" , "data/meta/genomics.tsv", "data/meta/full_demography.tsv"]
 prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv", "data/meta/prime_alignments.tsv"]
+other_spp_table = ["data/meta/other_spp_gvcfs.tsv"]
 ped_plot = ["output/pedigrees/plotted_pedigrees.ipynb"]
 linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
 sdust = "data/ref/calJac4.sdust.bed"
@@ -76,9 +77,9 @@ rule fetch_mcc_tables:
 
 rule fetch_prime_tables:
     input: "scripts/fetch_prime_tables.R"
-    output: prime_tables
+    output: prime_tables + other_spp_table
     shell:
-        "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]} {output[2]}"
+        "Rscript scripts/fetch_prime_tables.R {output[0]} {output[1]} {output[2]} {output[3]}"
 
 rule link_samples_to_files:
     input: prime_tables, mcc_tables[:2], "scripts/link_samples_to_files.ipynb"

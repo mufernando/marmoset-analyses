@@ -55,6 +55,9 @@ mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 
 out_low_cov = f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
 
+outgroup_samples = ["SAMN03275523", "PD_0162"]
+out_outgroup = [f"{out_path}/callable/gvcf/outgroup.mappable.callable.bed"]
+
 rule all:
     input: [f"{config['vcf_path']}.tbi"] + mosdepth_outs + [f"{out_path}/mosdepth/plot_coverages.html", f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", f"{out_path}/mosdepth/all_globaldist_{config['name']}.tsv"] + [f"{out_path}/callable/gvcf/all.callable.bed", f"{out_path}/callable/gvcf/intersected.mappable.callable.bed"] + [out_low_cov] #+ acc_out #+ indexed_outs 
 
@@ -165,10 +168,11 @@ rule chunk_callable:
         print(f"bedtools intersect -a {input[0]} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
         shell("bedtools intersect -a {input[0]} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")
 
+
 rule multiinterchunked_callable:
     input: beds=[f"{out_path}/callable/{{kind}}/{mcc_id}.{{chunk}}.callable.bed" for mcc_id in samples["mcc_id"]], low_cov = f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt"
     output: temp(f"{out_path}/callable/{{kind}}/all.{{chunk}}.callable.bed")
-    params: num_cov_genomes=450
+    params: num_cov_genomes=650
     run:
         # read low_cov and remove them from input.beds
         low_cov = pl.read_csv(input.low_cov, separator="\t", has_header=False, new_columns=["mcc_id"])
@@ -201,6 +205,42 @@ rule all_callable_mask:
 rule mappable_and_callable_mask:
     input: f"{out_path}/callable/{{kind}}/all.callable.bed", "data/ref/calJac4.mappable.bed"
     output: f"{out_path}/callable/{{kind}}/intersected.mappable.callable.bed", f"{out_path}/callable/{{kind}}/all.mappable.callable.coverage.bed"
+    run:
+        shell("bedtools intersect -a {input[0]} -b {input[1]} > {output[0]}")
+        shell("awk '{{print $1 \"\t0\t\" $2}}' data/ref/calJac4.chrom.sizes > chroms.bed")
+        shell("bedtools coverage -a chroms.bed -b {output[0]} > {output[1]}")
+        shell("rm chroms.bed")
+
+
+rule intersect_chunk_outgroup_callable:
+    input: [f"{out_path}/callable/{{kind}}/{mcc_id}.{{chunk}}.callable.bed" for mcc_id in outgroup_samples]
+    output: f"{out_path}/callable/{{kind}}/{{chunk}}.callable.outgroup.bed"
+    wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+"
+    run:
+        shell("bedtools intersect -a {input[0]} -b {input[1]} > {output}")
+
+def aggregate_outgroup_callable_chunks(kind):
+    checkpoints.create_chunks.get()
+    chunk_files = [f for f in os.listdir(chunk_out_path) if (os.path.isfile(os.path.join(chunk_out_path, f)) and (not f.startswith(".")))]
+    chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
+    return [f"{out_path}/callable/{{kind}}/{chunk}.callable.outgroup.bed" for chunk in chunk_prefixes]
+
+rule outgroup_callable_mask:
+    input: lambda wildcards: aggregate_outgroup_callable_chunks(wildcards.kind)
+    output: f"{out_path}/callable/{{kind}}/outgroup.callable.bed", f"{out_path}/callable/{{kind}}/outgroup.callable.coverage.bed"
+    run:
+        file1 = tempfile.NamedTemporaryFile(dir="/mnt/scratch/rodrigmu/marmoset-analyses")
+        file2 = tempfile.NamedTemporaryFile(dir="/mnt/scratch/rodrigmu/marmoset-analyses")
+        shell("cat {input} > {file1.name}")
+        shell("sort-bed --tmpdir /mnt/scratch/rodrigmu --max-mem 64G {file1.name} > {file2.name}")
+        shell("bedops --merge {file2.name} > {output[0]}")
+        shell("awk '{{print $1 \"\t0\t\" $2}}' data/ref/calJac4.chrom.sizes > chroms.bed")
+        shell("bedtools coverage -a chroms.bed -b {output[0]} > {output[1]}")
+        shell("rm chroms.bed")
+
+rule outgroup_mappable_and_callable_mask:
+    input: f"{out_path}/callable/{{kind}}/outgroup.callable.bed", "data/ref/calJac4.mappable.bed"
+    output: f"{out_path}/callable/{{kind}}/outgroup.mappable.callable.bed", f"{out_path}/callable/{{kind}}/outgroup.mappable.callable.coverage.bed"
     run:
         shell("bedtools intersect -a {input[0]} -b {input[1]} > {output[0]}")
         shell("awk '{{print $1 \"\t0\t\" $2}}' data/ref/calJac4.chrom.sizes > chroms.bed")

@@ -2,7 +2,7 @@
 
 args = commandArgs(trailingOnly=TRUE)
 
-stopifnot(length(args) == 3)
+stopifnot(length(args) == 4)
 
 library(Rlabkey)
 library(readr)
@@ -67,9 +67,23 @@ spp_dataset <- labkey.selectRows(
     colNameOpt="rname"
 )
 
+other_spp_dataset <- labkey.selectRows(
+    baseUrl="https://prime-seq.ohsu.edu", 
+    folderPath="/Labs/Conrad", 
+    schemaName="sequenceanalysis", 
+    queryName="outputfiles", 
+    viewName="With Filepath", 
+    colSelect="rowid,name,description,readset,readset/subjectid,readset/sampletype,library_id,category,analysis_id,analysisSets,runid,runid/jobid,fileSets,workbook,dataid,dataid/DataFileUrl,dataid/FileExists,dataid/FileSize", 
+    colSort="-rowid", 
+    colFilter=makeFilter(c("readset/name", "CONTAINS", "PD_"),c("fileSets", "NOT_MISSING", ""),c("category", "EQUAL", "gVCF File")), 
+    containerFilter=NULL, 
+    colNameOpt="rname"
+)
+
 gvcf_dataset = gvcf_dataset[!gvcf_dataset$readset_subjectid %in% spp_dataset$name,]
 alig_dataset = alig_dataset[!alig_dataset$readset_subjectid %in% spp_dataset$name,]
 
 write_tsv(subject_dataset, args[1], quote="needed")
 write_tsv(gvcf_dataset, args[2], quote="needed")
 write_tsv(alig_dataset, args[3], quote="needed")
+write_tsv(other_spp_dataset, args[4], quote="needed")

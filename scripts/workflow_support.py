@@ -1,7 +1,15 @@
 import math
 import tqdm
 from joblib import Parallel
+import polars as pl
 
+def get_element_from_df(key, df, target_col="bcram_path", key_col="mcc_id"):
+    """
+    Get the value of a column from a DataFrame where the key column matches the key.
+    """
+    sub = df.filter(pl.col(key_col) == key)
+    assert sub.shape[0] == 1
+    return sub[target_col][0]
 
 def read_admixture_cv(file_path):
     K_values = []
