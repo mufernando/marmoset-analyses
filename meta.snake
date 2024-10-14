@@ -1,6 +1,6 @@
 import sgkit
 import os
-
+import polars as pl
 ref_files = ["data/ref/calJac4.chrom.sizes", "data/ref/calJac4.fa", "data/ref/calJac4.fa.masked"]
 mcc_tables = ["data/meta/demography.tsv" , "data/meta/genomics.tsv", "data/meta/full_demography.tsv"]
 prime_tables = ["data/meta/prime_subjects.tsv", "data/meta/prime_gvcfs.tsv", "data/meta/prime_alignments.tsv"]
@@ -10,9 +10,23 @@ linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
 sdust = "data/ref/calJac4.sdust.bed"
 genmap = "data/ref/calJac4.sorted_mappability.bg"
 mappable_bed = "data/ref/calJac4.mappable.bed"
-
+cpg_annotation = "data/ref/cpgIslandExt.bed"
+recoded_demo = "data/meta/recoded_demo.tsv"
 rule all:
-    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"]
+    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo]
+
+rule get_cpg_annotation:
+    output: cpg_annotation
+    run: 
+        down_out = output[0].replace(".bed.gz", ".txt.gz")
+        shell("wget -O {down_out} https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/database/cpgIslandExt.txt.gz")
+        shell("gunzip {down_out}")
+        down_unzipped = down_out.replace(".txt.gz", ".txt")
+        bed_out = output[0].replace(".bed.gz", ".bed")
+        shell("awk '{{sub(/:$/, \"\", $5); print $2 \"\t\" $3 \"\t\" $4 \"\t\" $5}}' {down_unzipped} > {bed_out}")
+        shell("rm {down_unzipped}")
+        shell("bgzip {bed_out}")
+        shell("tabix -p bed {output[0]}")
 
 rule sdust:
     input: ref_files[1]
@@ -74,6 +88,68 @@ rule fetch_mcc_tables:
     output: mcc_tables
     shell:
         "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]} {output[2]}"
+
+rule recode_demo_source:
+    input: mcc_tables[-1]
+    output: "data/meta/recoded_demo.tsv"
+    run:
+        ## demo information
+        demo = pl.read_csv(input[0], separator="\t", null_values="NA", infer_schema_length=10000)
+
+        grouping_dict = {
+            "SUNY ": "SUNY-Opt",
+            "Jude Mitchell- University of Rochester": "Rochester",
+            "NIH Bethesda Campus": "NIH",
+            "poolsville MD": "Poolesville MD",
+            "IIT (from World Wide Primates)": "WWP",
+            "bioPrim (france)": "France",
+            "Jude Mitchell": "Rochester",
+            "UCSD to Columbia": "Columbia",
+            "France- McGill": "France",
+            "UR": "Rochester",
+            "In-house": "In House",
+            "world Wild Primate": "WWP",
+            "U. Texas, Austin": "UTAustin",
+            "U of Texas, Austin": "UTAustin",
+            "France- Silabe": "France",
+            "Southwest National Primate Research Center": "SNPRC",
+            "SNPRC?": "SNPRC",
+            "Wisconsin National Primate Research Center": "WNPRC",
+            "University of Health Science Center San Antonio": "UTHSA",
+            "U of Texas, Austin": "UTAustin",
+            "Texas": "UTAustin",
+            "France-Silabe": "France",
+            "France ": "France",
+            "Poolesville": "Poolesville MD",
+            "World Wide Primates": "WWP",
+            "WWPI": "WWP",
+            "RU": "Rockefeller",
+        }
+
+        # Function to apply the grouping
+        def group_sources(source):
+            return grouping_dict.get(source, source)
+
+        demo = demo.with_columns(
+            pl.when(pl.col("source").is_null() | pl.col("source").str.contains("house") | pl.col("source").str.contains("House") | (pl.col("source")=="USA"))
+            .then(pl.col("colony"))
+            .otherwise(pl.col("source"))
+            .map_elements(group_sources, return_dtype=pl.Utf8)
+            .alias("recoded_source")
+        )
+        demo = demo.with_columns(
+            pl.when(pl.col("colony")=="MIT")
+            .then(pl.col("recoded_source"))
+            .otherwise(pl.col("colony"))
+            .alias("mit_source")
+        )
+        other_samples = pl.DataFrame({"id":["SAMN03275526", "SAMN03275525", "SAMN03275524", "SAMN03275523", "SAMN03275522"], "source": ["calJac", "calJac", "calJac", "calGeo", "calKuh"]})
+        other_samples = other_samples.with_columns(
+            pl.col("source").alias("recoded_source"),
+            pl.col("source").alias("colony")
+        )
+        demo = pl.concat([demo, other_samples], how="diagonal")
+        demo.select(["id", "source", "recoded_source", "mit_source"]).write_csv(output[0], separator="\t")
 
 rule fetch_prime_tables:
     input: "scripts/fetch_prime_tables.R"
