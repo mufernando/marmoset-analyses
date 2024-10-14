@@ -14,12 +14,14 @@ dependencies:
   - bedtools
   - gatk4
   - picard
+  - vcfanno
   - chunked-scatter
   - newick_utils
   - jq
   - scikit-allel
   - zarr
   - scikit-learn
+  - treemix
   - ipytree
   - pip
   - jupyterlab
@@ -39,6 +41,9 @@ dependencies:
   - r-remotes
   - r-qpdf
   - r-genlib
+  - r-devtools
+  - r-ape
+  - statsmodels
   - pip:
       - numpy
       - bio2zarr
