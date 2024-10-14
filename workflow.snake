@@ -25,8 +25,8 @@ path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
-    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr3", "chr10", "chr20"]))#(["chr1","chr19", "chr20", "chr21"]))
+    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random") | pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y"))
+).filter(pl.col("chromosome").is_in(["chr5"]))#"chr1", "chr2", "chr3", "chr10", "chr20"#(["chr1","chr19", "chr20", "chr21"]))
 
 # Read data/meta/samples_bcram_gvcf.tsv
 samples = pl.read_csv(samples_path, separator="\t")
@@ -34,7 +34,7 @@ samples = pl.read_csv(samples_path, separator="\t")
 assert samples["mcc_id"].unique().shape[0] == samples["mcc_id"].shape[0]
 # only looking at samples with bcrams
 samples = samples.filter(pl.col("bcram_path").is_not_null())
-# Indexed outs
+# Indexed outws
 indexed_outs = [re.sub(r"\.(b|cr)am", ".\\1am.\\1ai", bcram_path) for bcram_path in samples["bcram_path"]]
 
 t_mosdepth_out = lambda mcc_id: f"{out_path}/mosdepth/{mcc_id}.mosdepth.summary.txt"
@@ -44,6 +44,8 @@ mosdepth_outs = [t_mosdepth_out(mcc_id) for mcc_id in samples["mcc_id"]]
 t_bcfstats_out = lambda chrom: [f"{out_path}/bcfstats/{chrom}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{chrom}_{config['name']}/plot-vcfstats.log"]
 bcfstats_out = [t_bcfstats_out(chrom) for chrom in chrom_sizes["chromosome"]] + [f"{out_path}/bcfstats/all_{config['name']}.tsv", "output/bcfstats/variants_qced.ipynb"]
 
+##
+beagle_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.phased.vcf.gz" for chrom in chrom_sizes["chromosome"]]
 ##
 zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.zarr" for chrom in chrom_sizes["chromosome"]]
 all_zarr_out = [f"{out_path}/vcfs/{config['name']}.zarr"]
@@ -60,37 +62,84 @@ ibis_coef_out = [f"{out_path}/ibis/all_{config['name']}.maplen.tsv", f"{out_path
 king_out = [f"{out_path}/king/all_{config['name']}.seg", f"{out_path}/king/all_{config['name']}.kin", f"{out_path}/king/all_{config['name']}.kin0", f"{out_path}/king/all_{config['name']}.segments.gz"]
 
 ## SMC
-smc_out = [f"{out_path}/smc/{config['name']}/model.final.pdf"]
+smc_out = [f"{out_path}/smc/{group}_{config['name']}/model.final.pdf" for group in ["unrelated", "froh"]]
 
-admix_out = [f"{out_path}/admixture/all_pruned_unrelated_{config['name']}_{K}.out" for K in range(1, 9)] 
-admix_cv_out = [f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.pdf"]
+admix_out = [f"{out_path}/admixture/all_{imputed}_pruned_{s}_{config['name']}_{K}.out" for K in range(1, 9) for s in ["unrelated"] for imputed in ["imputed", "notimputed"]] 
+admix_supervised_out = [f"{out_path}/admixture/SUP_all_{imputed}_pruned_{s}_{config['name']}.2.P" for s in ["unrelated"] for imputed in ["imputed", "notimputed"]] 
+admix_cv_out = [f"{out_path}/admixture/CV_all_{imputed}_pruned_{s}_{config['name']}.pdf" for s in ["unrelated"] for imputed in ["imputed", "notimputed"]]
+
+# Het windowed
+het_windowed_out = [f"{out_path}/callable/het/{chrom}_{mcc_id}_5.callable.het.bed" for mcc_id in samples["mcc_id"] for chrom in chrom_sizes["chromosome"]]
 
 ## Zarr ACC masks
 zarr_acc_out = [f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{chrom}" for chrom in chrom_sizes["chromosome"]]
 
 ## Plink ROH out
-plink_roh_out = [f"{out_path}/plink/{chrom}_notpruned_{config['name']}.hom" for chrom in chrom_sizes["chromosome"]]
+plink_roh_out = [f"{out_path}/plink/all_{imputed}_notpruned_all_{config['name']}.hom" for imputed in ["imputed", "notimputed"]]
+
+## Plink PCA
+plink_out = [f"{out_path}/plink/all_{imputed}_pruned_{group}_{config['name']}.bed" for group in ["unrelated", "all"] for imputed in ["imputed", "notimputed"]]
+
+## Treemix out
+treemix_out = [f"{out_path}/treemix/all_notimputed_pruned_{group}_mig-{mig}_{config['name']}.cov.gz" for group in ["unrelated", "all"] for mig in [0, 1, 2, 3, 4, 5]]
+
+## GCTA out
+
+gcta_out = [f"{out_path}/gcta/all_{imputed}_pruned_all_{config['name']}.ibc" for imputed in ["imputed", "notimputed"]]
+
+## Garlic ROH
+garlic_out = [f"{out_path}/garlic/all_{imputed}_notpruned_all_{config['name']}.roh.tsv" for imputed in ["imputed", "notimputed"]]
+
 
 # Polarized Zarr
-polarized_zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.polarized.zarr" for chrom in chrom_sizes["chromosome"]]
+polarized_zarr_out = [f"{out_path}/vcfs/{chrom}_{config['name']}.polarized.cpg.zarr" for chrom in chrom_sizes["chromosome"]]
+
+# Pyrho out
+pyrho_out = [f"{out_path}/pyrho/{chrom}_{sset}_{config['name']}/optimized.txt" for chrom in chrom_sizes["chromosome"][-1:] for sset in ["froh"]]
 
 rule all:
-    input: bcfstats_out  + zarr_out + ibis_out + ibis_coef_out + admix_cv_out + plink_roh_out + zarr_acc_out, polarized_zarr_out #+ smc_out
+    input: ibis_out, ibis_coef_out, admix_cv_out, admix_supervised_out, het_windowed_out, treemix_out #, pyrho_out, polarized_zarr_out,bcfstats_out  + zarr_out + admix_cv_out + plink_roh_out + zarr_acc_out, beagle_out , smc_out, plink_out, garlic_out, gcta_out
 
 ## Processing the VCF file
-rule split_vcf_and_filter:
+rule split_vcf_and_adjust:
     input: config["vcf_path"], f"{config['vcf_path']}.tbi", ancient(f"{out_path}/mosdepth/low_coverage_samples_{config['name']}.txt")
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.unfiltered.bcf"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.unfiltered.bcf"
     run:
-        shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 2 -Ob -r {wildcards.chrom} {input[0]} -o {output[0]}.tmp")
-        shell("bcftools +setGT {output[0]}.tmp -Ob -o {output[0]}.tmp2 -- -t q -n . -i 'FORMAT/DP=0'")
-        shell("bcftools +fill-tags {output[0]}.tmp2 -Ob -o {output[1]} -- -t all")
-        #shell("bcftools +setGT {output}.tmp2 -O z -o {output} -- -t q -n 0 -i 'GT=\"./.\" && FORMAT/DP>0 && GQ>20'") # This is not working. For some reason it is setting even the stuff with GQ=0 to 0/0        shell("bcftools index {output}")
-        shell("bcftools view {output[1]} | bcftools filter -s MAC5 -e'MAC<5' -m + -Ob - | bcftools filter -s MIS20 -e'F_MISSING>0.20' -m + -Ob -o {output[0]}.tmp3 -")
-        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {output[0]}.tmp3 -Oz -o {output[0]}") # default win size is 100kb
-        shell("rm {output[0]}.tmp")
-        shell("rm {output[0]}.tmp2")
-        shell("rm {output[0]}.tmp3")
+        tmp1 = tmp_vcf = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp1.bcf')
+        tmp2 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp2.bcf')
+        tmp3 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp3.vcf')
+        tmp4 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp4.vcf')
+        shell("bcftools view --samples-file ^{input[2]} --min-ac=1 --types snps -m 2 -M 4 -Ob -r {wildcards.chrom} {input[0]} -o {tmp1}")
+        shell("bcftools +setGT {tmp1} -Ob -o {tmp2} -- -t q -n . -i 'FORMAT/DP=0'")
+        shell("bcftools +fill-tags {tmp2} -Ov -o {tmp3} -- -t all")
+        # Converting . genotypes to ./.; this is stupid but I think setGT is not doing the right thing with the ploidy of missing genos; tried using a custom GT but didn't work
+        shell("sed -E 's/\\t\\.:/\\t\\.\\/\\.:/g' {tmp3} > {tmp4}")
+        shell("bcftools view {tmp4} -Ob -o {output[0]}")
+        shell("rm {tmp1} {tmp2} {tmp3} {tmp4}")
+
+rule compute_heterozygosity:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
+    output: f"{out_path}/het/{{chrom}}_{config['name']}.win-het.tsv", f"{out_path}/het/{{chrom}}_{config['name']}.tot-het.tsv", f"{out_path}/het/{{chrom}}_{config['name']}.bed"
+    resources: threads=4
+    run:
+        shell("python scripts/windowed_heterozygosity.py {input[0]} {output[0]} {output[1]} {output[2]} {wildcards.chrom} --num_cpus {resources.threads}")
+
+rule accessibility_het_windows:
+    input: callable=f"{out_path}/callable/gvcf/{{mcc_id}}_5.callable.bed", windows=f"{out_path}/het/{{chrom}}_{config['name']}.bed"
+    output: f"{out_path}/callable/het/{{chrom}}_{{mcc_id}}_5.callable.het.bed"
+    run:
+        shell("bedtools coverage -a {input.windows} -b {input.callable} > {output}")
+
+rule filter_vcf:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.unfiltered.bcf"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    run:
+        tmp1 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp1.bcf')
+        shell("bcftools view {input[0]} | bcftools filter -s MIS20 -e'F_MISSING>0.20' -m + -Ob -o {tmp1} -")
+        tmp2 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp2.bcf')
+        shell("bcftools filter -s MAC5 -e'MAC<5' -m + -Ob -o {tmp2} {tmp1}")
+        shell("bcftools +prune -m 0.2 -f MAX_R2 -i 'FILTER=\"PASS\"' -k {tmp2} -Oz -o {output[0]}") # default win size is 100kb
+        shell("rm {tmp1} {tmp2}")
 
 rule samples_from_vcf:
     input: f"{out_path}/vcfs/chr20_{config['name']}.vcf.gz"
@@ -102,17 +151,17 @@ rule index_chrom_vcf:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz.csi"
     wildcard_constraints:
-        suffix="(|\.polarized)"
+        suffix="(|\.polarized\.cpg)"
     run:
         shell("bcftools index {input}")
 
 ## Computing basic stats from VCF files
 rule bcftools_stats:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz.csi"
     output: f"{out_path}/bcfstats/{{chrom}}_{config['name']}.vchk", f"{out_path}/bcfstats/plots_{{chrom}}_{config['name']}/plot-vcfstats.log"
     run:
         prefix = f"{out_path}/bcfstats/plots_{wildcards.chrom}_{config['name']}"
-        shell("bcftools stats -s- -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input[0]} > {output[0]}") # NOTE: only using variants that passed the filters!
+        shell("bcftools stats -s- -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\" | FILTER=\"MAC5\" | FILTER=\"MIS20\"' {input[0]} > {output[0]}") # NOTE: only using variants that passed the filters!
         shell(f"plot-vcfstats -P -p {prefix} {{output[0]}}")
 
 rule mean_gq_per_sample:
@@ -153,8 +202,20 @@ rule convert_to_zarr:
         shell(f"rm -r {exploded}")
 """
 
+rule phase_and_impute_chrom:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.phased.vcf.gz"
+    resources: threads=6
+    run:
+        base_out = output[0].split(".")[0] + ".phased"
+        shell(f"java -jar beagle.06Aug24.a91.jar gt={input[0]} out={base_out} nthreads={threads}")
+        shell(f"bcftools index {output[0]}")
+
+#ancestral_set="PD_0162-SAMN03275523"
+ancestral_set="SRR14572114-PD_0162"
+
 rule polarize_vcf:
-    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", "output/ancestral/{chrom}.swap_to_polarize.sorted.tsv.gz", f"{out_path}/ancestral/{{chrom}}.polarizable_snps.merged.sorted.bed.gz"
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz", f"output/ancestral_{ancestral_set}/{{chrom}}.swap_to_polarize.sorted.tsv.gz", f"{out_path}/ancestral_{ancestral_set}/{{chrom}}.polarizable_snps.merged.sorted.bed.gz"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.log"
     run:
         tmp_vcf = f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.tmp.noheader.polarized.vcf"
@@ -171,11 +232,26 @@ rule polarize_vcf:
         shell(f"python scripts/swap_ref_alt.py {tmp_headed_vcf} {input[1]} {output[0]}")
         shell(f"rm {tmp_headed_vcf}")
 
+rule annotate_vcf_with_cpg:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.vcf.gz", "data/ref/cpgIslandExt.bed.gz"
+    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.polarized.cpg.vcf.gz"
+    resources: threads=4
+    run:
+        tmp_toml = f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.cpg_annotation.toml"
+        shell("echo '[[annotation]]' > {tmp_toml}")
+        shell("echo 'file=\"data/ref/cpgIslandExt.bed.gz\"' >> {tmp_toml}")
+        shell("echo 'columns = [4]' >> {tmp_toml}")
+        shell("echo 'names=[\"isinCpG\"]' >> {tmp_toml}")
+        shell("echo 'ops=[\"self\"]' >> {tmp_toml}")
+        shell("vcfanno -p {resources.threads} {tmp_toml} {input[0]} | bcftools view -Oz -o {output}")
+        shell("rm {tmp_toml}")
+
+
 rule convert_chr_to_zarr:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz", f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.vcf.gz.csi"
     output: directory(f"{out_path}/vcfs/{{chrom}}_{config['name']}{{suffix}}.zarr")
     wildcard_constraints:
-        suffix="(|\.polarized)"
+        suffix="(|\.polarized\.cpg)"
     run:
         exploded = os.path.splitext(output[0])[0] + ".exploded"
         json = os.path.splitext(output[0])[0] + ".json"
@@ -195,55 +271,120 @@ rule vcf_to_plink:
         chrom="chr[0-9]+"
     run:
         out = os.path.splitext(output["bed"])[0]
-        if wildcards.ld_prune != "pruned":
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"'# | FILTER=\"MIS15\"'
+        tmp_out = f"{out}.tmp"
+        filter_condition = 'FILTER="MIS20"'
+        shell("bcftools view -e '{filter_condition}' {input} -Ob -o {tmp_out}.bcf")
+        shell("plink --bcf {tmp_out}.bcf --allow-extra-chr --biallelic-only --make-bed --out {tmp_out}")
+        if wildcards.ld_prune == "pruned":
+            shell(f"plink --bfile {tmp_out} --indep-pairwise 100 10 0.2 --out {tmp_out}")
+            shell(f"plink --bfile {tmp_out} --extract {tmp_out}.prune.in --make-bed --out {out}")
         else:
-            filter_condition = 'FILTER=\"PASS\"'# | FILTER=\"MIS15\"'
-        shell("bcftools view -i '{filter_condition}' {input} -Ob -o {out}.bcf")
-        shell("plink --bcf {out}.bcf --allow-extra-chr --make-bed --out {out}")
-        shell("rm {out}.bcf")
+            shell(f"mv {tmp_out}.bed {out}.bed")
+            shell(f"mv {tmp_out}.bim {out}.bim")
+            shell(f"mv {tmp_out}.fam {out}.fam")
+        shell("rm {tmp_out}*")
 
-rule unrelated_bcf:
-    input: vcf = f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz",
-        unrelated = f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
-    output: f"{out_path}/vcfs/{{chrom}}_{config['name']}_unrelated.bcf", f"{out_path}/vcfs/{{chrom}}_{config['name']}_unrelated.bcf.csi"
+def get_subset_vcf_input(wildcards):
+    if wildcards.imputed == "imputed":
+        return f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.phased.vcf.gz"
+    else:
+        return f"{out_path}/vcfs/{wildcards.chrom}_{config['name']}.vcf.gz"
+
+rule subset_vcf:
+    input: vcf = get_subset_vcf_input, unrelated = f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+    output: f"{out_path}/vcfs/{{imputed}}_{{chrom}}_{config['name']}_{{group}}.bcf", f"{out_path}/vcfs/{{imputed}}_{{chrom}}_{config['name']}_{{group}}.bcf.csi"
     run:
-        shell("bcftools view -S {input.unrelated} {input.vcf} -Ob -o {output[0]}.tmp")
-        shell("bcftools +fill-tags {output[0]}.tmp -Ob -o {output[0]}.tmp2 -- -t all")
-        shell("bcftools view -i 'MAC>=1' {output[0]}.tmp2 -Ob -o {output[0]}")
+        if wildcards.group != "all":
+            samples_path = f"{out_path}/ibis/{wildcards.group}-samples_{config['name']}.txt"
+            shell("bcftools view -S {samples_path} {input.vcf} -Ob -o {output[0]}.tmp")
+            shell("bcftools +fill-tags {output[0]}.tmp -Ob -o {output[0]}.tmp2 -- -t all")
+            shell("bcftools view -i 'MAC>=1' {output[0]}.tmp2 -Ob -o {output[0]}") # Just keeping variant sites
+            shell("rm {output[0]}.tmp {output[0]}.tmp2")
+        else:
+            shell("bcftools view {input.vcf} -Ob -o {output[0]}")
         shell("bcftools index {output[0]}")
-        shell("rm {output[0]}.tmp {output[0]}.tmp2")
 
 rule concat_vcfs_and_convert_to_plink:
     input:
-        vcfs=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}_unrelated.bcf", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"]),
-        csis=expand(f"{out_path}/vcfs/{{chrom}}_{config['name']}_unrelated.bcf.csi", chrom=chrom_sizes.filter(~pl.col("chromosome").is_in(["chrY", "chrX"]))["chromosome"])
+        vcfs=[f"{out_path}/vcfs/{{imputed}}_{chrom}_{config['name']}_{{group}}.bcf" for chrom in chrom_sizes["chromosome"]],
+        csis=[f"{out_path}/vcfs/{{imputed}}_{chrom}_{config['name']}_{{group}}.bcf.csi" for chrom in chrom_sizes["chromosome"]],
+        unrelated = f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
     output:
-        bed=f"{out_path}/plink/all_{{ld_prune}}_unrelated_{config['name']}.bed",
-        fam=f"{out_path}/plink/all_{{ld_prune}}_unrelated_{config['name']}.fam",
-        bim=f"{out_path}/plink/all_{{ld_prune}}_unrelated_{config['name']}.bim"
+        bed=f"{out_path}/plink/all_{{imputed}}_{{ld_prune}}_{{group}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{{imputed}}_{{ld_prune}}_{{group}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{{imputed}}_{{ld_prune}}_{{group}}_{config['name']}.bim"
     run:
         # TODO: first get the unrelated vcf
         # Concatenate VCF files
-        concat_vcf = f"{out_path}/vcfs/all_{config['name']}.bcf"
-        tmp_vcf = f"{concat_vcf}.tmp"
-        shell("bcftools concat -Ob -o {tmp_vcf} {input.vcfs}")
-        if wildcards.ld_prune != "pruned":
-            filter_condition = 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"'# | FILTER=\"MIS15\"'
-        else:
-            filter_condition = 'FILTER=\"PASS\"'# | FILTER=\"MIS15\"'
+        concat_vcf = f"{out_path}/vcfs/all_{wildcards.imputed}_{wildcards.group}_{config['name']}.bcf"
+        shell("bcftools concat -Ob -o {concat_vcf} {input.vcfs}")
         out = os.path.splitext(output["bed"])[0]
-        shell("bcftools view -i '{filter_condition}' {tmp_vcf} -Ob -o {concat_vcf}")
-        shell("rm {tmp_vcf}")
+        tmp_out = f"{out}_tmp"
         # Index the concatenated VCF
         shell("bcftools index {concat_vcf}")
         # Convert concatenated VCF to PLINK format
-        shell(f"plink --bcf {concat_vcf} --allow-extra-chr --make-bed --out {out}")
-        shell(f"rm {concat_vcf}")
+        shell(f"plink --bcf {concat_vcf} --allow-extra-chr --biallelic-only --mac 2 --geno 0.2 --set-missing-var-ids '@:#[b37]\$1,\$2' --make-bed --out {tmp_out}")
+        if wildcards.ld_prune == "pruned":
+            shell(f"plink --bfile {tmp_out} --indep-pairwise 100 10 0.2 --out {tmp_out}")
+            shell(f"plink --bfile {tmp_out} --extract {tmp_out}.prune.in --make-bed --out {out}")
+            shell(f"plink --bfile {out} --mac 5 --pca 30 --out {out}")
+        else:
+            shell(f"mv {tmp_out}.bed {out}.bed")
+            shell(f"mv {tmp_out}.bim {out}.bim")
+            shell(f"mv {tmp_out}.fam {out}.fam")
+        shell(f"rm -f {concat_vcf} {tmp_out}*")
 
+rule get_plink_frq:
+    input: 
+        bed=f"{out_path}/plink/all_notimputed_pruned_{{group}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_notimputed_pruned_{{group}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_notimputed_pruned_{{group}}_{config['name']}.bim",
+        unrelated=f"{out_path}/ibis/unrelated-samples_{config['name']}.txt",
+        all_samples = f"{out_path}/vcfs/samples_{config['name']}.tsv"
+    output: f"{out_path}/plink/all_notimputed_pruned_{{group}}_{config['name']}.frq.strat"
+    run:
+        input_bed_root = os.path.splitext(input["bed"])[0]
+        demo = pl.read_csv("data/meta/recoded_demo.tsv", separator="\t")
+        if wildcards.group == "unrelated":
+            unrelated_df = pl.read_csv(input["unrelated"], has_header=False, separator="\t")
+            samples = unrelated_df[unrelated_df.columns[0]].to_list()
+            
+        else:
+            all_samples = pl.read_csv(input["all_samples"], separator="\t", has_header=False, new_columns=["id"])
+            samples = all_samples[all_samples.columns[0]].to_list()
+        pops = []
+        for mid in samples:
+            try:
+                pops.append(demo.filter(pl.col("id")==mid)["recoded_source"].item())
+            except:
+                pops.append("unknown")
+                print(f"Sample {mid} not found in demo file")
+        clust_file = f"{out_path}/plink/{wildcards.group}_{config['name']}.clust"
+        with open(clust_file, "w") as f:
+            for mid, pop in zip(samples, pops):
+                    print(f"{mid}\t{mid}\t{pop}", file=f)
+        shell("plink --bfile {input_bed_root} --freq --within {clust_file} --out {input_bed_root}")
+
+rule convert_plinkfrq_to_treemix:
+    input: f"{out_path}/plink/all_notimputed_pruned_{{group}}_{config['name']}.frq.strat"
+    output: f"{out_path}/treemix/all_notimputed_pruned_{{group}}_{config['name']}.frq.treemix.gz"
+    run:
+        out_ungz = os.path.splitext(output[0])[0]
+        shell("python3 scripts/plink2treemix.py {input[0]} {out_ungz}")
+        shell("gzip {out_ungz}")
+
+rule run_treemix:
+    input: f"{out_path}/treemix/all_notimputed_pruned_{{group}}_{config['name']}.frq.treemix.gz"
+    output: f"{out_path}/treemix/all_notimputed_pruned_{{group}}_mig-{{mig}}_{config['name']}.cov.gz"
+    run:
+        out_root = output[0].rsplit('.cov.gz', 1)[0]
+        if wildcards.group == "unrelated":
+            shell("treemix -i {input[0]} -o {out_root} -m {wildcards.mig} -root calGeo -seed 1723 -noss")
+        else:
+            shell("treemix -i {input[0]} -o {out_root} -m {wildcards.mig} -root calGeo -seed 1723")
 
 rule create_acc_mask:
-    input: "output/callable/gvcf/intersected.mappable.callable.bed"
+    input: "output/callable/gvcf/intersected.mappable.callable_5.bed"
     output: directory(f"output/masks/gvcf/mappable_callable_{config['name']}.zarr/{{chrom}}"), touch(f"output/masks/gvcf/{config['name']}_{{chrom}}.done")
     resources: threads=1
     run:
@@ -257,20 +398,52 @@ rule create_acc_mask:
 ## Plink ROH
 rule plink_roh:
     input:
-        bed=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.bed",
-        fam=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.fam",
-        bim=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.bim"
+        bed=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.bim",
+        callable_bed="output/callable/gvcf/all.callable_5.bed"
     output:
-        roh=f"{out_path}/plink/{{chrom}}_notpruned_{config['name']}.hom"
+        roh=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.hom"
     run:
         prefix = os.path.splitext(input["bed"])[0]
         out = os.path.splitext(output["roh"])[0]+".tmp"
-        shell
-        #shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 100 --homozyg-kb 1000 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 1 --homozyg-window-missing 10 --out {out}")
-        shell(f"plink --bfile {prefix} --homozyg --allow-extra-chr --homozyg-snp 50 --homozyg-kb 300 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 3 --homozyg-window-missing 10 --homozyg-window-threshold 0.05 --out {out}")
-        # --homozyg-snp 50 --homozyg-kb 300 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 3 --homozyg-window-missing 10 --homozyg-window-threshold 0.05 from Ceballos 2018
+        # Extract SNPs within callable intervals; rationale is this is going to remove SNPs from high coverage samples to make them more similar to low coverage samples
+        shell(f"plink2 --bfile {prefix} --make-bed --out {prefix}_callable") #--extract bed0 {input.callable_bed}# need to switch to bed0 with plink 2.0
+        # Run PLINK ROH analysis on the filtered SNPs
+        shell(f"plink --bfile {prefix}_callable --homozyg --allow-extra-chr --homozyg-snp 100 --homozyg-kb 1000 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 2 --homozyg-window-missing 30 --homozyg-window-threshold 0.05 --out {out}")
+        #shell(f"plink --bfile {prefix}_callable --homozyg --allow-extra-chr --homozyg-snp 50 --homozyg-kb 300 --homozyg-density 50 --homozyg-gap 1000 --homozyg-window-snp 50 --homozyg-window-het 3 --homozyg-window-missing 10 --homozyg-window-threshold 0.05 --out {out}")
         shell(f"tr -s ' ' '\\t' < {out}.hom > {output.roh}")
-        shell(f"rm {out}.hom")
+        shell(f"rm -f {out}.hom {prefix}_callable*")
+
+rule compute_GRM_inbreeding:
+    input: f"{out_path}/plink/all_{{imputed}}_pruned_all_{config['name']}.bed", f"{out_path}/plink/all_{{imputed}}_pruned_all_{config['name']}.fam", f"{out_path}/plink/all_{{imputed}}_pruned_all_{config['name']}.bim"
+    output: f"{out_path}/gcta/all_{{imputed}}_pruned_all_{config['name']}.ibc"
+    run:
+        inp = os.path.splitext(input[0])[0]
+        out = os.path.splitext(output[0])[0]
+        plink_out = f"{out}_plink"
+        remove_out = f"{out}_remove.txt"
+        shell("echo -e 'SAMN03275522\nSAMN03275523' > {remove_out}")
+        shell("plink --bfile {inp} --geno 0.1 --remove-fam {remove_out} --make-bed --out {plink_out}")
+        shell("gcta64  --bfile {plink_out}  --autosome  --maf 0.05 --ibc --out {out}")
+        shell("rm {plink_out}* {remove_out}")
+
+rule garlic:
+    input: bed=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.bed", fam=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.fam", bim=f"{out_path}/plink/all_{{imputed}}_notpruned_all_{config['name']}.bim"
+    output: garlic=f"{out_path}/garlic/all_{{imputed}}_notpruned_all_{config['name']}.log", roh_tsv = f"{out_path}/garlic/all_{{imputed}}_notpruned_all_{config['name']}.roh.tsv"
+    resources: threads=6
+    run:
+        # convert ped and fam to tped and tfam
+        out = os.path.splitext(output["garlic"])[0]
+        inp = os.path.splitext(input["bed"])[0]
+        shell("plink -bfile {inp} --recode transpose --out {out}")
+        shell("awk '{{$1=\"MCC\"; print}}' OFS=\" \" {out}.tfam > {out}_tmp.tfam")
+        for chrom in chrom_sizes["chromosome"]:
+            shell("echo '{chrom} 0 1' >> {out}.centromere")
+        shell("mv {out}_tmp.tfam {out}.tfam")
+        shell("garlic --tped {out}.tped --tfam {out}.tfam --error 0.001 --winsize 100 --threads {threads} --centromere {out}.centromere --resample 40 --out {out}")
+        shell("./scripts/bedwtrack_to_table.awk {out}.roh.bed > {output.roh_tsv}")
+        shell("rm {out}.centromere {out}.*tfam {out}.tped")
 
 ## Relatedness (IBIS, ESRA, PRIMUS?)
 
@@ -284,7 +457,7 @@ rule ibis:
     threads: 2
     run:
         out = os.path.splitext(output["ibd"])[0]
-        shell("ibis {input.bed} {input.bim} {input.fam} -t {threads} -ibd2 -mL2 3 -hbd -f {out}")
+        shell("ibis {input.bed} {input.bim} {input.fam} -t {threads} -ibd2 -mL2 3 -hbd -printCoef -f {out}")
 
 rule ibis_coef:
     input:
@@ -303,7 +476,7 @@ rule ibis_coef:
         print(f"Total length: {total_len}")
         shell("seg2coef {total_len} {input.fam[0]} {input.ibd} > {output.coef}")
 
-
+"""
 rule run_king:
     input:
         bed=f"{out_path}/plink/all_notpruned_{config['name']}.bed",
@@ -325,7 +498,7 @@ rule run_king:
         for f in output:
             if not os.path.exists(f):
                 open(f, 'a').close()
-
+"""
 rule get_unrelated_set:
     input: f"{out_path}/ibis/all_{config['name']}.coef"
     output: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
@@ -340,7 +513,7 @@ rule filter_for_vcf2smc:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.vcf.gz"
     output: f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz"
     run:
-        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\"' {input} | sed -E 's/\\t\\.:/\\t\\.\\/\\.:/g' | bgzip -c > {output}")
+        shell("bcftools view -i 'FILTER=\"PASS\" | FILTER=\"MAX_R2\" | FILTER=\"MAC5\"' {input} -Oz -o {output}") # I Think we need to include low MAC SNPs here too.
 
 rule index_for_vcf2smc:
     input: f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz"
@@ -349,16 +522,16 @@ rule index_for_vcf2smc:
         shell("tabix -p vcf {input}")
 
 rule missing_mask:
-    input: f"all.callable.mappable.bed", f"data/ref/chroms.bed"
-    output: f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz"
+    input: f"output/callable/gvcf/all.callable_5.bed", f"data/ref/chroms.bed"
+    output: f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz", f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz.tbi"
     run:
         intermediate_file = f"{out_path}/missing_mask/{wildcards.chrom}_chrom.bed"
-        shell("grep -w {wildcards.chrom} data/ref/chroms.bed > {intermediate_file}")
+        shell("grep -w {wildcards.chrom} {input[1]} > {intermediate_file}")
         out = f"{out_path}/missing_mask/{wildcards.chrom}_{config['name']}.missing_mask.bed"
-        shell("bedtools subtract -a {intermediate_file} -b all.callable.mappable.bed > {out}")
+        shell("bedtools subtract -a {intermediate_file} -b {input[0]} > {out}")
         shell("bgzip {out}")
         #shell("rm {intermediate_file}")
-        shell("tabix -p bed {output}")
+        shell("tabix -p bed {output[0]}")
 
 rule clea_unrelated_set:
     input: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
@@ -376,14 +549,44 @@ rule clea_unrelated_set:
         with open(output[0], "w") as f:
             f.write("\n".join(intersected_samples))
 
+checkpoint wait_for_unrelated_set:
+    input: f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+    output: touch(f"{out_path}/.checked_unrelated_set.touch")
+
+def aggregate_low_froh_unrelated_set(wildcards):
+    checkpoints.wait_for_unrelated_set.get()
+    return f"{out_path}/stats/individuals_with_high_froh.tsv", f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+
+rule low_froh_unrelated_set:
+    input: aggregate_low_froh_unrelated_set
+    output: f"{out_path}/ibis/froh-samples_{config['name']}.txt"
+    run:
+        unrelated_samples_df = pl.read_csv(input[1], has_header=False, separator="\t")
+        high_froh_df = pl.read_csv(input[0], has_header=False, separator="\t")
+        high_froh_samples = high_froh_df[high_froh_df.columns[0]].to_list()
+        unrelated_samples = unrelated_samples_df[unrelated_samples_df.columns[0]].to_list()
+        low_froh_samples = list(set(unrelated_samples) - set(high_froh_samples))
+        with open(output[0], "w") as f:
+            f.write("\n".join(low_froh_samples))
+
+checkpoint wait_for_low_froh_unrelated_set:
+    input: f"{out_path}/ibis/froh_-samples_{config['name']}.txt"
+    output: touch(f"{out_path}/.checked_froh_set.touch")
+
+def find_unrelated_set(wildcards):
+    if wildcards.sset == "froh":
+        return f"{out_path}/ibis/froh-samples_{config['name']}.txt"
+    else:
+        return f"{out_path}/ibis/unrelated-samples_{config['name']}.txt"
+
 rule vcf2smc:
     input: 
         vcf=f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz", 
-        unrelated_samples=f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt",
+        unrelated_samples=find_unrelated_set,
         tbi=f"{out_path}/vcfs/{{chrom}}_{config['name']}.filtered.vcf.gz.tbi",
         mis=f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz"
     output: 
-        smc=f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz"
+        smc=f"{out_path}/smc/{{chrom}}_{{dsample}}_{{sset}}_{config['name']}.smc.gz"
     container: "docker://terhorst/smcpp:latest"
     params: missing_cutoff=10000
     shell:
@@ -397,46 +600,45 @@ rule vcf2smc:
             echo "Error: {input.unrelated_samples} does not exist."
             exit 1
         fi
-        unrelated_samples=$(paste -sd, {input.unrelated_samples})
+        temp_file="temp_filtered_samples_$$.txt"
+        grep -v '^SAMN' {input.unrelated_samples} > $temp_file
+        unrelated_samples=$(paste -sd, $temp_file)
         smc++ vcf2smc -d {wildcards.dsample} {wildcards.dsample} {input.vcf} {output.smc} {wildcards.chrom} Pop1:$unrelated_samples -m {input.mis}
+        rm $temp_file
         """
 
-checkpoint wait_for_clea_unrelated_set:
-    input: f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt"
-    output: touch(f"{out_path}/.checked_clea_unrelated_set.touch")
 
 def aggregate_smc_estimate_inputs(wildcards):
-    print(checkpoints.wait_for_clea_unrelated_set.get().output, flush=True)
-    checkpoints.wait_for_clea_unrelated_set.get()
-    clea_unrelated_fname = f"{out_path}/ibis/clea-unrelated-samples_{config['name']}.txt"
+    checkpoints.wait_for_low_froh_unrelated_set.get()
+    low_froh_unrelated_fname = f"{out_path}/ibis/froh-samples_{config['name']}.txt"
     
     # Read the mosdepth summary file
     mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
     
     # Read the unrelated samples file
     try:
-        clea_unrelated_df = pl.read_csv(clea_unrelated_fname, has_header=False, separator="\t")
-        clea_unrelated_samples = clea_unrelated_df[clea_unrelated_df.columns[0]].to_list()
+        low_froh_unrelated_df = pl.read_csv(low_froh_unrelated_fname, has_header=False, separator="\t").filter(~pl.col("column_1").str.contains("SAMN"))
+        low_froh_unrelated_samples = low_froh_unrelated_df[low_froh_unrelated_df.columns[0]].to_list()
 
-        print(f"Number of CLEA unrelated samples: {len(clea_unrelated_samples)}", flush=True)
+        print(f"Number of low-FROH unrelated samples: {len(low_froh_unrelated_samples)}", flush=True)
         # Filter and sort the mosdepth DataFrame
         distinguished_samples = mdepth.filter(
-            (pl.col("column_1") == "total") & (pl.col("column_7").is_in(clea_unrelated_samples))
-        ).sort("column_4", descending=True)["column_7"][:2].to_list() #picking the two samples with highest depth
+            (pl.col("column_1") == "total") & (pl.col("column_7").is_in(low_froh_unrelated_samples))
+        ).sort("column_4", descending=True)["column_7"][:3].to_list() #picking the three samples with highest depth
     
-        return expand(f"{out_path}/smc/{{chrom}}_{{dsample}}_{config['name']}.smc.gz", chrom=chrom_sizes["chromosome"], dsample=distinguished_samples)
+        return expand(f"{out_path}/smc/{{chrom}}_{{dsample}}_{wildcards.sset}_{config['name']}.smc.gz", chrom=chrom_sizes["chromosome"], dsample=distinguished_samples)
     except:
-        return clea_unrelated_fname
+        return low_froh_unrelated_fname
 
 rule smc_estimate:
     input:
         aggregate_smc_estimate_inputs
     output: 
-        out_dir=directory(f"{out_path}/smc/{config['name']}"), 
-        model_json=f"{out_path}/smc/{config['name']}/model.final.json"
+        out_dir=directory(f"{out_path}/smc/{{sset}}_{config['name']}"), 
+        model_json=f"{out_path}/smc/{{sset}}_{config['name']}/model.final.json"
     container: "docker://terhorst/smcpp:latest"
-    params: mut_rate=1.25e-8
-    resources: threads=8
+    params: mut_rate=5e-9
+    resources: threads=12
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -444,44 +646,72 @@ rule smc_estimate:
         """
 
 rule smc_plot:
-    input: f"{out_path}/smc/{config['name']}/model.final.json"
-    output: f"{out_path}/smc/{config['name']}/model.final.pdf"
+    input: f"{out_path}/smc/{{group}}_{config['name']}/model.final.json"
+    output: f"{out_path}/smc/{{group}}_{config['name']}/model.final.pdf"
     container: "docker://terhorst/smcpp:latest"
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
-        smc++ plot -g 6 -c {output} {input}
+        smc++ plot -c {output} {input}
         """
 # OVERLAY results from each distinguished individual
 
 rule cross_validation_admixture:
     input:
-        bed=f"{out_path}/plink/all_pruned_unrelated_{config['name']}.bed",
-        fam=f"{out_path}/plink/all_pruned_unrelated_{config['name']}.fam",
-        bim=f"{out_path}/plink/all_pruned_unrelated_{config['name']}.bim"
-    params: PQ_prefix=f"all_pruned_unrelated_{config['name']}"
+        bed=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.bim"
     output:
-        cv_output = f"{out_path}/admixture/all_pruned_unrelated_{config['name']}_{{K}}.out",
-        P_output = f"{out_path}/admixture/all_pruned_unrelated_{config['name']}.{{K}}.P",
-        Q_output = f"{out_path}/admixture/all_pruned_unrelated_{config['name']}.{{K}}.Q"
-    shell:
-        """
-        admixture --cv {input.bed} {wildcards.K} | tee {output.cv_output}
-        mv {params.PQ_prefix}.{wildcards.K}.P {output.P_output}
-        mv {params.PQ_prefix}.{wildcards.K}.Q {output.Q_output}
-        """
+        cv_output = f"{out_path}/admixture/all_{{imputed}}_pruned_{{group}}_{config['name']}_{{K}}.out",
+        P_output = f"{out_path}/admixture/all_{{imputed}}_pruned_{{group}}_{config['name']}.{{K}}.P",
+        Q_output = f"{out_path}/admixture/all_{{imputed}}_pruned_{{group}}_{config['name']}.{{K}}.Q"
+    run:
+        PQ_prefix=f"all_{wildcards.imputed}_pruned_{wildcards.group}_{config['name']}"
+        shell(f"admixture --cv {input.bed} {wildcards.K} | tee {output.cv_output}")
+        shell(f"mv {PQ_prefix}.{wildcards.K}.P {output.P_output}")
+        shell(f"mv {PQ_prefix}.{wildcards.K}.Q {output.Q_output}")
+
+rule supervised_admixture:
+    input:
+        bed=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.bed",
+        fam=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.fam",
+        bim=f"{out_path}/plink/all_{{imputed}}_pruned_{{group}}_{config['name']}.bim"
+    output:
+        P_output = f"{out_path}/admixture/SUP_all_{{imputed}}_pruned_{{group}}_{config['name']}.{{K}}.P",
+        Q_output = f"{out_path}/admixture/SUP_all_{{imputed}}_pruned_{{group}}_{config['name']}.{{K}}.Q"
+    run:
+        demo = pl.read_csv("data/meta/full_demography.tsv", separator="\t", null_values="NA", infer_schema_length=10000)
+        clea_samples = demo.filter((pl.col("source") == "CLEA") | (pl.col("source") == "CIEA"))["id"].to_list()
+        pops_file = input.fam.replace(".fam", ".pop")
+        pops = []
+        with open(input.fam, "r") as f:
+            for line in f:
+                fields = line.strip().split(" ")
+                mcc_id = fields[0]
+                if mcc_id in clea_samples:
+                    pops.append("CIEA")
+                elif mcc_id in ["SAMN03275522", "SAMN03275523"]:
+                    pops.append("OUT")
+                else:
+                    pops.append("-")
+        with open(pops_file, "w") as f:
+            f.write("\n".join(pops))
+        PQ_prefix=f"all_{wildcards.imputed}_pruned_{wildcards.group}_{config['name']}"
+        shell(f"admixture {input.bed} {wildcards.K} --supervised")
+        shell(f"mv {PQ_prefix}.{wildcards.K}.P {output.P_output}")
+        shell(f"mv {PQ_prefix}.{wildcards.K}.Q {output.Q_output}")
 
 rule merge_and_plot_cv:
     input:
-        admix_out
+        [f"{out_path}/admixture/all_{{imputed}}_pruned_{{group}}_{config['name']}_{K}.out" for K in range(1,9)]
     output:
-         tsv=f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.tsv",
-         pdf=f"{out_path}/admixture/CV_all_pruned_unrelated_{config['name']}.pdf"
+        tsv=f"{out_path}/admixture/CV_all_{{imputed}}_pruned_{{group}}_{config['name']}.tsv",
+        pdf=f"{out_path}/admixture/CV_all_{{imputed}}_pruned_{{group}}_{config['name']}.pdf"
     run:
-        shell("rm -f tmp_cv_filtered.out")
+        shell(f"rm -f tmp_cv_filtered_{wildcards.group}.out")
         for f in input:
-            shell(f"grep -h CV {f} >> tmp_cv_filtered.out")
-        k,cv = read_admixture_cv("tmp_cv_filtered.out")
+            shell(f"grep -h CV {f} >> tmp_cv_filtered_{wildcards.group}.out")
+        k,cv = read_admixture_cv(f"tmp_cv_filtered_{wildcards.group}.out")
         df = pl.DataFrame({"K": k, "CV": cv})
         chart = alt.Chart(df).mark_line(point=True).encode(
             x=alt.X('K:O', title='Number of Clusters (K)'),
@@ -492,28 +722,49 @@ rule merge_and_plot_cv:
         df.write_csv(output.tsv)
         chart.save(output.pdf)
         
+rule pyrho_make_table:
+    input: f"{out_path}/smc/{{sset}}_{config['name']}/model.final.json", 
+    output: f"{out_path}/pyrho/{{sset}}_{config['name']}/lookup_table.txt"
+    params: mu=5e-9
+    resources: threads=12
+    run:
+        path_set = find_unrelated_set(wildcards)
+        set_df = pl.read_csv(path_set, separator="\t", has_header=False)
+        n = 2*set_df.height #haploid N
+        N = int(n*1.3)
+        smcpp_file = input[0].replace(".json", ".csv")
+        shell(f"pyrho make_table --samplesize {n} --approx --moran_pop_size {N} --numthreads {resources.threads} --mu {params.mu} --outfile {output} --smcpp_file {smcpp_file}")
+
+rule pyrho_hyperparam:
+    input: f"{out_path}/pyrho/{{sset}}_{config['name']}/lookup_table.txt", f"{out_path}/smc/{{sset}}_{config['name']}/model.final.json"
+    output: f"{out_path}/pyrho/{{sset}}_{config['name']}/hyperparam.txt"
+    params: mu=5e-9
+    resources: threads=6
+    run:
+        path_set = find_unrelated_set(wildcards)
+        set_df = pl.read_csv(path_set, separator="\t", has_header=False)
+        n = 2*set_df.height
+        N = int(n*1.3)
+        smcpp_file = input[1].replace(".json", ".csv")
+        shell(f"pyrho hyperparam --samplesize {n} --tablefile {input[0]} --mu {params.mu} --ploidy 2 --smcpp_file {smcpp_file} --outfile {output}")
+
+rule pyrho_input:
+    input: f"{out_path}/vcfs/{{chrom}}_{config['name']}_{{sset}}.bcf"
+    output: temp(f"{out_path}/vcfs/{{chrom}}_{config['name']}_{{sset}}.pyrho.vcf.gz")
+    run:
+        shell("bcftools view -e 'F_MISSING>0.2' {input} -Oz -o {output}")
+        shell("bcftools index {output}")
+
+rule pyrho_optimize:
+    input: vcf = f"{out_path}/vcfs/{{chrom}}_{config['name']}_{{sset}}.pyrho.vcf.gz", lookup=f"{out_path}/pyrho/{{sset}}_{config['name']}/lookup_table.txt" #,hyperparam = f"{out_path}/pyrho/{{sset}}_{config['name']}/hyperparam.txt"
+    output: f"{out_path}/pyrho/{{chrom}}_{{sset}}_{config['name']}/optimized.txt"
+    resources: threads=6
+    run:
+        #hyper = pl.read_csv(input.hyperparam, separator="\t", has_header=True)
+        #min_l2_row = hyper.sort("L2").head(1)
+        #windowsize = str(min_l2_row["Window_Size"].item())
+        #blockpenalty = str(min_l2_row["Block_Penalty"].item())
+        windowsize = "50"
+        blockpenalty = "50"
+        shell("pyrho optimize --vcffile {input.vcf} --windowsize {windowsize} --blockpenalty {blockpenalty} --tablefile {input.lookup} --ploidy 2 --outfile {output} --numthreads {resources.threads} --logfile -") # ploidy 2 means unphased
         
-        
-
-## TODO:
-## per-sample heterozigosity based on bcftools .vchk and output/mask/summaries
-# TODO: look at VAF dist per individual -- insights into twin sib contamination?
-"""
-"""
-"""
-import sgkit as sg
-import xarray as xr
-import numpy as np
-ds = sg.load_dataset("chrY_mcc-746-kray-filtered.zarr")
-
-sample_cohort = np.full(ds.sizes["samples"], 0)
-ds["sample_cohort"] = xr.DataArray(sample_cohort, dims="samples")
-ds_w10kb = sg.window_by_position(ds, size=10_000)
-sg.diversity(ds_w10kb, merge=False)
-
-ds_bi = ds.sel(variants=((ds["variant_allele"] != '').sum(axis=1) == 2).compute())
-sg.convert_call_to_index(ds)["call_genotype_index"].values
-from dask_ml.decomposition import PCA
-pca = PCA(n_components=2)
-pca.fit(ds)
-"""
