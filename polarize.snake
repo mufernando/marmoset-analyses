@@ -6,15 +6,15 @@ sys.path.insert(1, './scripts')
 from workflow_support import *
 
 
-out_path = "output"
+
 path_to_fasta = "data/ref/calJac4.fa"
 samples_path = "data/meta/samples_bcram_gvcf.tsv"
 other_spp_path = "data/meta/other_spp_gvcfs.tsv"
 ref_fasta = "data/ref/calJac4.fa.masked"
-path_full_vcf = "/home/groups/ConradLab/primeseq/29/@files/sequenceOutputPipeline/SequenceOutput_2024-07-13_11-43-17/MCC_838.ft.annotated.vcf.gz"
+path_full_vcf = config["outgroup_vcf_path"]
 
 path_to_chrom_sizes = "data/ref/calJac4.chrom.sizes"
-chunk_out_path = f"{out_path}/ancestral/chunks/"
+
 
 # Read chrom sizes metadata
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
@@ -23,9 +23,12 @@ chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
 ).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr3", "chr10", "chr20"]))#(["chr1","chr19", "chr20", "chr21"]))
 
-outgroup_samples = ["SAMN03275523", "PD_0162"]
+outgroup_samples = ["SRR14572114", "PD_0162"]#["PD_0162", "SAMN03275523"]# #"SAMN03275523", 
 
-out_polarizable = [f"output/ancestral/r{chrom}.polarizable_snps.tsv" for chrom in chrom_sizes["chromosome"].to_list()]
+out_path = "output/ancestral_" + '-'.join(outgroup_samples)
+chunk_out_path = f"{out_path}/chunks/"
+
+out_polarizable = [f"{out_path}/{chrom}.polarizable_snps.tsv" for chrom in chrom_sizes["chromosome"].to_list()]
 
 """
 path_zoonomia_meta = "data/meta/zoonomia_spp_metadata.txt"
@@ -66,9 +69,9 @@ out_nh = "data/meta/241-mammalian-2020v2.phast-242.nh"
 
 out_fasta = [f"{out_path}/ancestral/{spp}.fasta" for spp in spp_to_mcc.keys()]
 """
-out_polarizable = [f"{out_path}/ancestral/{chrom}.polarizable_snps.merged.sorted.bed.gz" for chrom in chrom_sizes["chromosome"].to_list()]
-out_swap_to_polarize = [f"{out_path}/ancestral/{chrom}.swap_to_polarize.sorted.tsv.gz" for chrom in chrom_sizes["chromosome"].to_list()]
-out_unpolarizable = [f"{out_path}/ancestral/{chrom}.unpolarizable.merged.sorted.bed.gz" for chrom in chrom_sizes["chromosome"].to_list()]
+out_polarizable = [f"{out_path}/{chrom}.polarizable_snps.merged.sorted.bed.gz" for chrom in chrom_sizes["chromosome"].to_list()]
+out_swap_to_polarize = [f"{out_path}/{chrom}.swap_to_polarize.sorted.tsv.gz" for chrom in chrom_sizes["chromosome"].to_list()]
+out_unpolarizable = [f"{out_path}/{chrom}.unpolarizable.merged.sorted.bed.gz" for chrom in chrom_sizes["chromosome"].to_list()]
 
 out_saguinus_fqs = ["data/saguinus_fqs/SRR14572114_1.fastq.gz", "data/saguinus_fqs/SRR14572114_2.fastq.gz"]
 
@@ -94,21 +97,21 @@ def aggregate_chunks(wildcards, suffix=".polarizable_snps.tsv"):
     chunk_files = [f for f in os.listdir(chunk_out_path) if (os.path.isfile(os.path.join(chunk_out_path, f)) and (not f.startswith(".")))]
     chunk_prefixes = [re.sub(r"\.bed", "", f) for f in chunk_files]
     filtered_chunk_prefixes = [prefix for prefix in chunk_prefixes if prefix.split("_")[0] in [wildcards.chrom]]
-    return [f"output/ancestral/{id}{suffix}" for id in filtered_chunk_prefixes]
+    return [f"{out_path}/{id}{suffix}" for id in filtered_chunk_prefixes]
 
 rule get_outgroups_id_vcf:
     input: path_full_vcf, f"{chunk_out_path}{{id}}.bed"
-    output: "output/ancestral/{id}.filtered.bcf"
+    output: f"{out_path}/{{id}}.filtered.bcf"
     run:
         # TODO: ensure this is as restrictive as the original filter, but hopefully less strict!
-        shell(f"bcftools view -s {','.join(outgroup_samples)} -M 2 -R {input[1]} -e \"TYPE!='snp' | QD < 2 | FS >60 | MQ < 40 | SOR > 3 | ReadPosRankSum < -8.0 | MQRankSum < -12.5\" {input[0]} -Ob -o {output}")
+        shell(f"bcftools view -s {','.join(outgroup_samples)} -M 2 -R {input[1]} -e \"FILTER!='PASS'\" {input[0]} -Ob -o {output}")
 
 rule polarizable_snps_in_id:
-    input: "output/ancestral/{id}.filtered.bcf"
-    output: "output/ancestral/{id}.polarizable_snps.bed", "output/ancestral/{id}.swap_to_polarize.tsv", "output/ancestral/{id}.unpolarizable.bed"
+    input: f"{out_path}/{{id}}.filtered.bcf"
+    output: f"{out_path}/{{id}}.polarizable_snps.bed", f"{out_path}/{{id}}.swap_to_polarize.tsv", f"{out_path}/{{id}}.unpolarizable.bed"
     run:
-        tmp_path = f"output/ancestral/{wildcards.id}.polarizable.bcf.tmp"
-        query_path = f"output/ancestral/{wildcards.id}.polarizable.bcf.query"
+        tmp_path = f"{out_path}/{wildcards.id}.polarizable.bcf.tmp"
+        query_path = f"{out_path}/{wildcards.id}.polarizable.bcf.query"
         # SNPs that are het in the outgroups or are missing cannot be polarized
         shell(f"bcftools view -e 'GT[1]=\"het\" || GT[0]=\"het\" || GT[0]=\"mis\" || GT[1]=\"mis\"' {input} -Ob -o {tmp_path}")
         # we don't need extra stuff from the vcf
@@ -131,11 +134,11 @@ rule polarizable_snps_in_id:
 
 rule cat_polarizable_snps:
     input: lambda wildcards: aggregate_chunks(wildcards, suffix=".polarizable_snps.bed") 
-    output: "output/ancestral/{chrom}.polarizable_snps.merged.sorted.bed.gz"
+    output: f"{out_path}/{{chrom}}.polarizable_snps.merged.sorted.bed.gz"
     run:
-        cat_file = f"output/ancestral/{wildcards.chrom}.polarizable_snps.bed"
-        sorted_file = f"output/ancestral/{wildcards.chrom}.polarizable_snps.sorted.bed"
-        merged_file = f"output/ancestral/{wildcards.chrom}.polarizable_snps.merged.sorted.bed"
+        cat_file = f"{out_path}/{wildcards.chrom}.polarizable_snps.bed"
+        sorted_file = f"{out_path}/{wildcards.chrom}.polarizable_snps.sorted.bed"
+        merged_file = f"{out_path}/{wildcards.chrom}.polarizable_snps.merged.sorted.bed"
         shell(f"cat {input} > {cat_file}")
         shell(f"sort-bed --tmpdir /mnt/scratch/rodrigmu --max-mem 64G {cat_file} > {sorted_file}")
         shell(f"bedops --merge {sorted_file} > {merged_file}")
@@ -144,10 +147,10 @@ rule cat_polarizable_snps:
 
 rule cat_swap_to_polarize:
     input: lambda wildcards: aggregate_chunks(wildcards, suffix=".swap_to_polarize.tsv")
-    output: "output/ancestral/{chrom}.swap_to_polarize.sorted.tsv.gz"
+    output: f"{out_path}/{{chrom}}.swap_to_polarize.sorted.tsv.gz"
     run:
-        cat_file = f"output/ancestral/{wildcards.chrom}.swap_to_polarize.tsv"
-        sorted_file = f"output/ancestral/{wildcards.chrom}.swap_to_polarize.sorted.tsv"
+        cat_file = f"{out_path}/{wildcards.chrom}.swap_to_polarize.tsv"
+        sorted_file = f"{out_path}/{wildcards.chrom}.swap_to_polarize.sorted.tsv"
         shell(f"cat {input} > {cat_file}")
         shell(f"sort -k1,1 -k2,2n {cat_file} > {sorted_file}")
         shell(f"bgzip {sorted_file}")
@@ -156,11 +159,11 @@ rule cat_swap_to_polarize:
 
 rule cat_unpolarizable:
     input: lambda wildcards: aggregate_chunks(wildcards, suffix=".unpolarizable.bed")
-    output: "output/ancestral/{chrom}.unpolarizable.merged.sorted.bed.gz"
+    output: f"{out_path}/{{chrom}}.unpolarizable.merged.sorted.bed.gz"
     run:
-        cat_file = f"output/ancestral/{wildcards.chrom}.unpolarizable.bed"
-        sorted_file = f"output/ancestral/{wildcards.chrom}.unpolarizable.sorted.bed"
-        merged_file = f"output/ancestral/{wildcards.chrom}.unpolarizable.merged.sorted.bed"
+        cat_file = f"{out_path}/{wildcards.chrom}.unpolarizable.bed"
+        sorted_file = f"{out_path}/{wildcards.chrom}.unpolarizable.sorted.bed"
+        merged_file = f"{out_path}/{wildcards.chrom}.unpolarizable.merged.sorted.bed"
         shell(f"cat {input} > {cat_file}")
         shell(f"sort-bed --tmpdir /mnt/scratch/rodrigmu --max-mem 64G {cat_file} > {sorted_file}")
         shell(f"bedops --merge {sorted_file} > {merged_file}")
