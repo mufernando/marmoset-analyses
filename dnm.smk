@@ -44,24 +44,26 @@ samples = samples.filter(pl.col("bcram_path").is_not_null())
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
-    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr20", "chr1", "chr2", "chr10"]))#"chr1", "chr2", "chr3", "chr10", #(["chr1","chr19", "chr20", "chr21"]))
+    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random") | pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y"))
+)#.filter(pl.col("chromosome").is_in(["chr20", "chr1", "chr2", "chr10"]))#"chr1", "chr2", "chr3", "chr10", #(["chr1","chr19", "chr20", "chr21"]))
 
 trios = pl.read_csv(validated_trios_path, separator="\t")
 
-out_coverages = [f"{out_path}/dnms/callable/{proband}.callable.coverage" for proband in trios["mcc_id"]]
+out_coverages = [f"{out_path}/dnms/callable/{proband}_10.callable.coverage" for proband in trios["mcc_id"]]
 
-filters = ["all", "cluster", "cluster-callable", "cluster-callable-mappable", "cluster-callable-mappable-vaf", "cluster-callable-mappable-vaf-het", "cluster-callable-mappable-vaf-het-mac"]
+filters = ["all", "cluster", "cluster-callable", "cluster-callable-mappable", "cluster-callable-mappable-het", "cluster-callable-mappable-het-vaf", "cluster-callable-mappable-het-vaf-ad", "cluster-callable-mappable-het-vaf-ad-mac"]
 methods = ["fdng", "dng", "dnm2", "naive"]
 probs = ["20", "40", "60", "80", "99"]
 
 out_valid = [f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{method}_{f}_{prob}" for method in methods for f in filters for prob in probs]
 
-out_dnms = [f"{out_path}/dnms/dnms_{proband}_{config['name']}.{method}.{f}.vcf.gz" for proband in trios["mcc_id"] for method in ["dnm2"] for f in ["cluster-callable-mappable-vaf-het"]]
+out_dnms = [f"{out_path}/dnms/dnms_{proband}_{config['name']}.{method}.{f}.vcf.gz" for proband in trios["mcc_id"] for method in ["dnm2", "dng", "fdng"] for f in ["cluster-callable-mappable-het-vaf-ad-mac"]]
+
+out_phased = [f"{out_path}/dnms/phased_dnms_{proband}_{config['name']}.{method}.{f}.tsv" for proband in trios["mcc_id"] for method in ["fdng", "dng"] for f in ["cluster-callable-mappable-het-vaf-ad-mac"]]
 
 rule all:
     input:
-        out_valid, out_dnms, out_coverages
+        out_coverages, out_phased ,out_valid, out_dnms, 
 
 rule chroms_bed:
     input: "data/ref/calJac4.chrom.sizes"
@@ -197,27 +199,27 @@ def get_trio_callability_beds(proband_id):
     #print(trio_row)
     assert trio_row.shape[0] == 1
     for mcc_id in trio_row.select(["mcc_id","sire","dam"]):
-        beds.append(f"{out_path}/callable/gvcf/{mcc_id[0]}.callable.bed")
+        beds.append(f"{out_path}/callable/gvcf/{mcc_id[0]}_10.callable.bed")
     return beds
 
 #print(get_trio_callability_beds("MCC11250"))
 
 rule trio_callable:
     input: lambda wildcards: get_trio_callability_beds(wildcards.proband)
-    output: f"{out_path}/dnms/callable/{{proband}}.callable.bed.gz"
+    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
     wildcard_constraints:
         proband="MCC[0-9]+"
     params:
         num_cov_genomes=2 # need to cover all genomes (greater than 2; out of three beds)
     run:
-        out_bed = f"{out_path}/dnms/callable/{wildcards.proband}.callable.bed"
+        out_bed = f"{out_path}/dnms/callable/{wildcards.proband}_10.callable.bed"
         in_files_str = " ".join(input)
         shell("bedtools multiinter -i {in_files_str} | awk 'BEGIN {{OFS=\"\\t\"}} $4 > {params.num_cov_genomes} {{print $1, $2, $3, $4}}' > {out_bed}")
         shell(f"gzip {out_bed}")
 
 rule callable_coverage:
-    input: "data/ref/calJac4.chrom.sizes.bed", f"{out_path}/dnms/callable/{{proband}}.callable.bed.gz"
-    output: f"{out_path}/dnms/callable/{{proband}}.callable.coverage"
+    input: "data/ref/calJac4.chrom.sizes.bed", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
+    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.coverage"
     run:
         shell(f"bedtools coverage -a {input[0]} -b {input[1]} > {output[0]}")
 
@@ -266,7 +268,7 @@ rule bcf_call:
 
 
 rule bcf_filter:
-    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf", f"{out_path}/dnms/callable/{{proband}}.callable.bed.gz"
+    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
     output: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz"
     run:
         tmp_filtered1 = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.filtered1.bcf"
@@ -276,8 +278,8 @@ rule bcf_filter:
         shell(f"bcftools +fill-tags {tmp_filtered2} -Oz -o {output[0]} -- -t FORMAT/VAF")
 
 rule bcf_dnm:
-    input: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz", f"{out_path}/dnms/callable/{{proband}}.callable.bed.gz", "data/ref/calJac4.mappable.bed", f"{out_path}/high_mac_snps/{config['name']}.mac_7.sorted.bed.gz"
-    output: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.all.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-vaf.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-vaf-het.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-vaf-het-mac.vcf.gz"
+    input: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz", "data/ref/calJac4.mappable.bed", f"{out_path}/high_mac_snps/{config['name']}.mac_7.sorted.bed.gz"
+    output: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.all.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad-mac.vcf.gz"
     params: distance=20
     wildcard_constraints:
         method = "(?:dng|dnm2|naive|fdng)"
@@ -309,14 +311,22 @@ rule bcf_dnm:
         tmp4_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp4.vcf"
         shell(f"bedtools intersect -a {output[2]} -b {input[2]} -header -wa -u > {tmp4_dnm}")
         shell(f"gzip -c {tmp4_dnm} > {output[3]}")
-        # 4. remove SNPs with low VAF
-        shell(f"bcftools view -e \"FORMAT/VAF[@{proband_file}]<=0.3\" -Oz -o {output[4]} {output[3]}")
         # 5. remove SNPs that are not HET in the proband
-        shell(f"bcftools view -e \"GT[@{proband_file}]!='RA'\" -Oz -o {output[5]} {output[4]}")
+        shell(f"bcftools view -e \"GT[@{proband_file}]!='RA'\" -Oz -o {output[4]} {output[3]}")
+        # 4. remove SNPs with low VAF
+        if wildcards.method == "naive": # for some stupid reason bcftools trio-dnm2 changes the VAF to percent when not using naive
+            vaf_lower_thresh = 0.3
+            vaf_upper_thresh = 0.7
+        else:
+            vaf_lower_thresh = 30
+            vaf_upper_thresh = 70
+        shell(f"bcftools view -e \"FORMAT/VAF[@{proband_file}]<{vaf_lower_thresh} || FORMAT/VAF[@{proband_file}]>{vaf_upper_thresh}\" -Oz -o {output[5]} {output[4]}")
+        # 6. remove SNPs where min AD in parents is more than 1
+        shell(f"bcftools view -e \"min(FMT/AD[1:*]) > 1 || min(FMT/AD[2:*]) > 1\" -Oz -o {output[6]} {output[5]}")
         # 6. remove SNPs with high MAC (now the last filter)
         tmp6_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp6.vcf"
-        shell(f"bedtools subtract -a {output[5]} -b {input[3]} -header -wa -u > {tmp6_dnm}")
-        shell(f"gzip -c {tmp6_dnm} > {output[6]}")
+        shell(f"bedtools subtract -a {output[6]} -b {input[3]} -header -wa -u > {tmp6_dnm}")
+        shell(f"gzip -c {tmp6_dnm} > {output[7]}")
         # Remove all tmp files
         shell(f"rm -f {tmp_dnm} {tmp2_dnm} {tmp3_dnm} {tmp4_dnm} {tmp6_dnm}")
 
@@ -332,6 +342,44 @@ rule aggregate_bcf_dnms:
         input_str = " ".join(input)
         shell(f"bcftools concat -Ov -o {output[0]} {input_str}")
         shell(f"bcftools index -f {output[0]}")
+
+rule phase_dnms:
+    input: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.vcf.gz"
+    output: f"{out_path}/dnms/phased_dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.tsv"
+    wildcard_constraints:
+        method = "(?:dng|dnm2|naive|fdng)",
+        filter= "(?:[a-zA-Z-]+)"
+    run:
+        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
+        trio_str = f"{trio['mcc_id']}|{trio['sire']}|{trio['dam']}"
+        trio_bams = get_trio_bams(wildcards.proband)
+        tmp_query = f"{out_path}/dnms/tmp_query_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
+        shell(f"bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' {input[0]} > {tmp_query}")
+        if os.stat(tmp_query).st_size == 0:
+            # If the file is empty, create an empty output file
+            shell(f"touch {output[0]}")
+        else:
+            df = pl.read_csv(tmp_query, separator="\t", new_columns=["chrom","pos","ref","alt"])
+            vcf_path = f"output/vcfs/{wildcards.chrom}_{config['name']}.vcf.gz"
+            df = df.with_columns(
+                id=pl.lit(wildcards.proband),
+                vcfs=pl.lit(f"{vcf_path}|{vcf_path}|{vcf_path}"),
+                vcf_ids=pl.lit(f"{trio_str}"),
+                cram=pl.lit(f"{trio_bams[0]}")
+            )
+            tmp_pmd_file = f"{out_path}/dnms/pmd_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
+            df.write_csv(tmp_pmd_file, separator="\t")
+            shell(f"python scripts/phase_my_denovos.py -dnmfile {tmp_pmd_file} -outfile {output[0]}")
+
+rule aggregate_phased_dnms:
+    input:
+        [f"{out_path}/dnms/phased_dnms_{{proband}}_{chrom}_{config['name']}.{{method}}.{{filter}}.tsv" for chrom in chrom_sizes["chromosome"]]
+    output:
+        f"{out_path}/dnms/phased_dnms_{{proband}}_{config['name']}.{{method}}.{{filter}}.tsv"
+    run:
+        shell(f"cat {input[0]} > {output[0]}")
+        for file in input[1:]:
+            shell(f"tail -n +2 {file} >> {output[0]}")
 
 def get_children_bams(wildacards, proband_id):
     bams = []
