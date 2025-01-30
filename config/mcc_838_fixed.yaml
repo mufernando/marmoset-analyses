@@ -1,0 +1,6 @@
+name: "mcc-838-fixed"
+vcf_path: "/home/groups/ConradLab/primeseq/29/@files/sequenceOutputPipeline/SequenceOutput_2024-10-08_21-47-04/MCC_838.ft.annotated.subset.selectSamples.gfiltered.filtered.selectVariants.vcf.gz"
+outgroup_vcf_path: "/home/groups/ConradLab/primeseq/30/@files/sequenceOutputPipeline/SequenceOutput_2024-09-12_14-04-17/MCC_outgroups.gfiltered.filtered.vcf.gz"
+processing_path: "output/processing"
+processed_vcf_path: "output/processing/MCC_838.hardFiltered.genotypeMasked.siteFiltered.subsetSamples.vcf.gz" # replace MCC_838 with whatever comes before the first period in the vcf_path
+processed_filtered_vcf_path: "output/processing/MCC_838.hardFiltered.filteredAB.genotypeMasked.siteFiltered.subsetSamples.vcf.gz"

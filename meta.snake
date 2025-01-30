@@ -10,7 +10,7 @@ linked_samples = ["data/meta/samples_bcram_gvcf.tsv"]
 sdust = "data/ref/calJac4.sdust.bed"
 genmap = "data/ref/calJac4.sorted_mappability.bg"
 mappable_bed = "data/ref/calJac4.mappable.bed"
-cpg_annotation = "data/ref/cpgIslandExt.bed"
+cpg_annotation = "data/ref/cpgIslandExt.bed.gz"
 recoded_demo = "data/meta/recoded_demo.tsv"
 rule all:
     input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo]
@@ -95,18 +95,20 @@ rule recode_demo_source:
     run:
         ## demo information
         demo = pl.read_csv(input[0], separator="\t", null_values="NA", infer_schema_length=10000)
-
         grouping_dict = {
             "SUNY ": "SUNY-Opt",
             "Jude Mitchell- University of Rochester": "Rochester",
             "NIH Bethesda Campus": "NIH",
-            "poolsville MD": "Poolesville MD",
+            "poolsville MD": "Poolesville MD", # TBD maybe merge Poolesville with NIH
+            "Poolesville": "Poolesville MD",
+            "Poolesville MD": "Poolesville MD",
             "IIT (from World Wide Primates)": "WWP",
             "bioPrim (france)": "France",
             "Jude Mitchell": "Rochester",
             "UCSD to Columbia": "Columbia",
             "France- McGill": "France",
             "UR": "Rochester",
+            "University of Rochester": "Rochester",
             "In-house": "In House",
             "world Wild Primate": "WWP",
             "U. Texas, Austin": "UTAustin",
@@ -120,10 +122,11 @@ rule recode_demo_source:
             "Texas": "UTAustin",
             "France-Silabe": "France",
             "France ": "France",
-            "Poolesville": "Poolesville MD",
             "World Wide Primates": "WWP",
             "WWPI": "WWP",
             "RU": "Rockefeller",
+            "University of California San Diego": "UCSD",
+            "UCSD-Miller": "UCSD",
         }
 
         # Function to apply the grouping
@@ -131,7 +134,7 @@ rule recode_demo_source:
             return grouping_dict.get(source, source)
 
         demo = demo.with_columns(
-            pl.when(pl.col("source").is_null() | pl.col("source").str.contains("house") | pl.col("source").str.contains("House") | (pl.col("source")=="USA"))
+            pl.when(pl.col("source").is_null() | pl.col("source").str.contains("house") | pl.col("source").str.contains("House") | (pl.col("source")=="USA") | (pl.col("source")=="Universitatsklinikum Dusseldorf") | (pl.col("source")=="Deutsches Primatezentrum GMBH"))
             .then(pl.col("colony"))
             .otherwise(pl.col("source"))
             .map_elements(group_sources, return_dtype=pl.Utf8)
@@ -149,7 +152,19 @@ rule recode_demo_source:
             pl.col("source").alias("colony")
         )
         demo = pl.concat([demo, other_samples], how="diagonal")
-        demo.select(["id", "source", "recoded_source", "mit_source"]).write_csv(output[0], separator="\t")
+        # Replacing MCC04753 with MCC12093; this is a mixup in the processing of this sample. This fix only works because MCC12093 has not been sequenced yet
+        row_to_modify = demo.filter(pl.col("id") == "MCC04753")
+        demo = demo.filter(pl.col("id")!="MCC12093")
+        # Replacing MCC01199 with MCC1199 because of a mis-naming earlier in the processing
+        row_to_modify2 = demo.filter(pl.col("id") == "MCC01199")
+        assert row_to_modify.height == 1
+        assert row_to_modify2.height == 1
+        modified_row = row_to_modify.with_columns(pl.lit("MCC12093").alias("id"))
+        modified_row2 = row_to_modify2.with_columns(pl.lit("MCC1199").alias("id"))
+        demo = pl.concat([demo, modified_row], how="diagonal")
+        demo = pl.concat([demo, modified_row2], how="diagonal")
+        #demo.filter(pl.col("id")=="MCC12093")
+        demo.select(["id", "recoded_source", "colony", "dam", "sire", "gender", "birth", "death"]).write_csv(output[0], separator="\t")
 
 rule fetch_prime_tables:
     input: "scripts/fetch_prime_tables.R"

@@ -12,6 +12,8 @@ dependencies:
   - plink
   - vcftools
   - bedtools
+  - pybedtools
+  - pyfastx
   - gatk4
   - picard
   - vcfanno
@@ -19,6 +21,7 @@ dependencies:
   - newick_utils
   - jq
   - scikit-allel
+  - sweepfinder2
   - zarr
   - scikit-learn
   - treemix
@@ -53,7 +56,10 @@ dependencies:
       - papermill
       - polars
       - networkx
+      - pyfaidx
       - ray
       - pastml
       - protopunica
       - hmmlearn
+      - hdbscan
+      - git+https://github.com/rosemeis/HaploNet

@@ -1,5 +1,0 @@
-name: "mcc-746-kray"
-vcf_path: "/home/groups/ConradLab/primeseq/16/@files/sequenceOutputPipeline/SequenceOutput_2024-02-19_11-40-57/MCC_746.ft.annotated.filtered.selectVariants.vcf.gz"
-#vcf_path: "/home/users/rodrigmu/mprojects/marmoset-analyses/chr12.vcf.gz"
-#name: "test"
-sequence_support_path: "/home/groups/ConradLab/primeseq/16/@files/sequenceOutputPipeline/SequenceOutput_2024-02-19_11-40-57/sequenceSupport.json.gz"

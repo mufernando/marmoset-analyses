@@ -44,8 +44,16 @@ samples = samples.filter(pl.col("bcram_path").is_not_null())
 chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
-    ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random") | pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y"))
-)#.filter(pl.col("chromosome").is_in(["chr20", "chr1", "chr2", "chr10"]))#"chr1", "chr2", "chr3", "chr10", #(["chr1","chr19", "chr20", "chr21"]))
+    ~(
+        pl.col("chromosome").str.contains("Un") |
+        pl.col("chromosome").str.contains("M") |
+        pl.col("chromosome").str.contains("random") 
+    )
+)
+selected_chroms = ["chr1", "chr2", "chr5", "chr10", "chr20"]
+autosomal_chroms = chrom_sizes.filter(~(pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y")))["chromosome"].to_list()
+all_chroms = chrom_sizes["chromosome"].to_list()
+
 
 trios = pl.read_csv(validated_trios_path, separator="\t")
 
@@ -56,6 +64,8 @@ methods = ["fdng", "dng", "dnm2", "naive"]
 probs = ["20", "40", "60", "80", "99"]
 
 out_valid = [f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{method}_{f}_{prob}" for method in methods for f in filters for prob in probs]
+out_valid = []
+# for some reason MCC05653 is not in the trios anymore
 
 out_dnms = [f"{out_path}/dnms/dnms_{proband}_{config['name']}.{method}.{f}.vcf.gz" for proband in trios["mcc_id"] for method in ["dnm2", "dng", "fdng"] for f in ["cluster-callable-mappable-het-vaf-ad-mac"]]
 
@@ -65,11 +75,9 @@ rule all:
     input:
         out_coverages, out_phased ,out_valid, out_dnms, 
 
-rule chroms_bed:
-    input: "data/ref/calJac4.chrom.sizes"
-    output: "data/ref/calJac4.chrom.sizes.bed"
-    shell:
-        "awk '{{print $1 \"\\t0\\t\" $2}}' {input} > {output}"
+################################################################################
+##### GET HIGH MAC SNPs FROM COHORT-LEVEL UNFILTERED BCFs 
+################################################################################
 
 rule extract_high_mac_snps:
     input:
@@ -87,7 +95,7 @@ rule extract_high_mac_snps:
 
 rule concat_sort_high_mac_snps:
     input:
-        expand(f"{out_path}/high_mac_snps/{{chrom}}_{config['name']}.mac_7.bed.gz", chrom=chrom_sizes["chromosome"])
+        expand(f"{out_path}/high_mac_snps/{{chrom}}_{config['name']}.mac_7.bed.gz", chrom=autosomal_chroms)
     output:
         f"{out_path}/high_mac_snps/{config['name']}.mac_7.sorted.bed.gz"
     shell:
@@ -97,11 +105,301 @@ rule concat_sort_high_mac_snps:
         bgzip > {output}
         """
 
+################################################################################
+##### GET CALLABILITY MASK FOR EACH TRIO
+################################################################################
+
+
+def get_trio_callability_beds(proband_id):
+    beds = []
+    trio_row = trios.filter(pl.col("mcc_id")==proband_id)
+    #print(trio_row)
+    assert trio_row.shape[0] == 1
+    for mcc_id in trio_row.select(["mcc_id","sire","dam"]):
+        beds.append(f"{out_path}/callable/gvcf/{mcc_id[0]}_10.callable.bed")
+    return beds
+
+rule trio_callable:
+    input: lambda wildcards: get_trio_callability_beds(wildcards.proband)
+    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
+    wildcard_constraints:
+        proband="MCC[0-9]+"
+    params:
+        num_cov_genomes=2 # need to cover all genomes (greater than 2; out of three beds)
+    run:
+        out_bed = f"{out_path}/dnms/callable/{wildcards.proband}_10.callable.bed"
+        in_files_str = " ".join(input)
+        shell("bedtools multiinter -i {in_files_str} | awk 'BEGIN {{OFS=\"\\t\"}} $4 > {params.num_cov_genomes} {{print $1, $2, $3, $4}}' > {out_bed}")
+        shell(f"gzip {out_bed}")
+
+rule chroms_bed:
+    input: "data/ref/calJac4.chrom.sizes"
+    output: "data/ref/calJac4.chrom.sizes.bed"
+    shell:
+        "awk '{{print $1 \"\\t0\\t\" $2}}' {input} > {output}"
+
+rule callable_coverage:
+    input: "data/ref/calJac4.chrom.sizes.bed", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
+    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.coverage"
+    run:
+        shell(f"bedtools coverage -a {input[0]} -b {input[1]} > {output[0]}")
+
+################################################################################
+##### CALLING DNMS
+################################################################################
+
+def get_trio_bams(proband_id):
+    bams = []
+    trio_row = trios.filter(pl.col("mcc_id")==proband_id)
+    assert trio_row.shape[0] == 1
+    for mcc_id in trio_row.select(["mcc_id","sire","dam"]):
+        bams.append(samples.filter(pl.col("mcc_id")==mcc_id)["bcram_path"][0])
+    return bams
+
+rule bcf_mpileup:
+    input: lambda wildcards: get_trio_bams(wildcards.proband)
+    output: temp(f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.mpileup")
+    wildcard_constraints:
+        chrom="chr[0-9]+|chr[XY]",
+        proband="MCC[0-9]+"
+    run:
+        shell(f"bcftools mpileup -h 100 --indel-bias 0.75 -r {wildcards.chrom} -a AD,QS,SP -f {path_to_ref} -Ou -o {output[0]} {input[0]} {input[1]} {input[2]}") # I want to err on the side of calling more indels to make sure SNP DNMs are real downstream
+
+rule bcf_call:
+    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.mpileup"
+    output: temp(f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf")
+    run:
+        tmp_vcf_samples = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}_vcf.samples"
+        tmp_samples = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.samples"
+        tmp_bcf = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.reheaded.bcf"
+        samples_with_discordant_names = f"{out_path}/dnms/{config['name']}.samples_with_discordant_names"
+        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
+        shell(f"bcftools call -V indels -mv -Ou -o {output[0]} {input[0]}")
+        shell(f"bcftools query -l {output[0]} > {tmp_vcf_samples}")
+        samples_in_vcf = []
+        with open(tmp_vcf_samples, 'r') as f:
+            for line in f:
+                samples_in_vcf.append(line.strip())
+        assert len(samples_in_vcf) == 3
+        if set([trio['mcc_id'], trio['sire'], trio['dam']]) != set(samples_in_vcf):
+            with open(samples_with_discordant_names, 'a') as f:
+                print(f"{trio['mcc_id']}\t{trio['sire']}\t{trio['dam']}\t{samples_in_vcf}", file=f)
+            print(f"Samples in VCF: {samples_in_vcf}")
+            print(f"Samples in trio: {trio['mcc_id']}, {trio['sire']}, {trio['dam']}")
+            shell(f"echo '{trio['mcc_id']}' > {tmp_samples}")
+            shell(f"echo '{trio['sire']}' >> {tmp_samples}")
+            shell(f"echo '{trio['dam']}' >> {tmp_samples}")
+            shell(f"bcftools reheader -s {tmp_samples} {output[0]} -o {tmp_bcf}")
+            shell(f"mv {tmp_bcf} {output[0]}")
+        shell(f"rm -f {tmp_vcf_samples} {tmp_samples} {tmp_bcf}")
+
+
+rule bcf_filter:
+    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
+    output: temp(f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz")
+    wildcard_constraints:
+        proband="MCC[0-9]+",
+        chrom="chr[0-9]+|chr[XY]"
+    run:
+        tmp_filtered1 = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.filtered1.bcf"
+        tmp_filtered2 = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.filtered2.vcf.gz"
+        shell(f"bcftools filter -e \"QUAL/DP < 2 || MQ < 30 || MQBZ < -3 || RPBZ < -3 || RPBZ > 3 || FORMAT/SP > 32 || SCBZ > 3\" -Ou -o {tmp_filtered1} {input[0]}")# default from https://www.htslib.org/workflow/filter.html
+        shell(f"bcftools view -m2 -M2 {tmp_filtered1} -Ou -o {tmp_filtered2}")
+        shell(f"bcftools +fill-tags {tmp_filtered2} -Oz -o {output[0]} -- -t FORMAT/VAF")
+        shell(f"rm -f {tmp_filtered1} {tmp_filtered2}")
+
+rule bcf_dnm:
+    input: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz", "data/ref/calJac4.mappable.bed", f"{out_path}/high_mac_snps/{config['name']}.mac_7.sorted.bed.gz"
+    output: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.all.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad-mac.vcf.gz"
+    params: distance=20
+    wildcard_constraints:
+        method = "(?:dng|dnm2|naive|fdng)",
+        chrom="chr[0-9]+|chr[XY]",
+        proband="MCC[0-9]+"
+    run:
+        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
+        proband_file = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_proband_{config['name']}.smp" # bcftools filter need a file with sample names (or by index, but vcfs are not ordered grr)
+        shell(f"echo '{trio['mcc_id']}' > {proband_file}")
+        if wildcards.method == "fdng":
+            method_str = "--with-pPL --dnm-tag DNM:prob"
+        elif wildcards.method == "dng":
+            method_str = "--use-DNG --dnm-tag DNM:prob"
+        elif wildcards.method == "naive":
+            method_str = "--use-NAIVE --dnm-tag DNM:flag"
+        else:
+            method_str = "--dnm-tag DNM:prob"
+        tmp_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp.bcf"
+        tmp2_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp2.bcf"
+        # 0. call DNMs; just some minor filtering removing SNPs with no DNMs or super low DNM probability
+        shell(f"bcftools +trio-dnm2 -p {trio['mcc_id']},{trio['sire']},{trio['dam']} {method_str} -Ou -o {tmp_dnm} {input[0]}")
+        shell(f"bcftools view -e 'FORMAT/DNM[0]=\".\"' -Ou -o {tmp2_dnm} {tmp_dnm}")
+        shell(f"bcftools view -e \"FORMAT/DNM[@{proband_file}] < 0.05\" -Oz -o {output[0]} {tmp2_dnm}")
+        # 1. remove clusters
+        shell(f"python scripts/discard_snp_clusters.py {output[0]} {output[1]} --distance {params.distance}")
+        # 2. remove SNPs within low callability regions
+        tmp3_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp3.vcf"
+        shell(f"bedtools intersect -a {output[1]} -b {input[1]} -header -wa -u > {tmp3_dnm}")
+        shell(f"gzip -c {tmp3_dnm} > {output[2]}")
+        # 3. remove SNPs within low mappability regions
+        tmp4_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp4.vcf"
+        shell(f"bedtools intersect -a {output[2]} -b {input[2]} -header -wa -u > {tmp4_dnm}")
+        shell(f"gzip -c {tmp4_dnm} > {output[3]}")
+        # 5. remove SNPs that are not HET in the proband
+        shell(f"bcftools view -e \"GT[@{proband_file}]!='RA'\" -Oz -o {output[4]} {output[3]}")
+        # 4. remove SNPs with low VAF
+        if wildcards.method == "naive": # for some stupid reason bcftools trio-dnm2 changes the VAF to percent when not using naive
+            vaf_lower_thresh = 0.3
+            vaf_upper_thresh = 0.7
+        else:
+            vaf_lower_thresh = 30
+            vaf_upper_thresh = 70
+        shell(f"bcftools view -e \"FORMAT/VAF[@{proband_file}]<{vaf_lower_thresh} || FORMAT/VAF[@{proband_file}]>{vaf_upper_thresh}\" -Oz -o {output[5]} {output[4]}")
+        # 6. remove SNPs where min AD in parents is more than 1
+        shell(f"bcftools view -e \"min(FMT/AD[1:*]) > 1 || min(FMT/AD[2:*]) > 1\" -Oz -o {output[6]} {output[5]}")
+        # 6. remove SNPs with high MAC (now the last filter)
+        tmp6_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp6.vcf"
+        shell(f"bedtools subtract -a {output[6]} -b {input[3]} -header -wa -u > {tmp6_dnm}")
+        shell(f"gzip -c {tmp6_dnm} > {output[7]}")
+        # Remove all tmp files
+        shell(f"rm -f {tmp_dnm} {tmp2_dnm} {tmp3_dnm} {tmp4_dnm} {tmp6_dnm}")
+
+rule aggregate_bcf_dnms:
+    input:
+        [f"{out_path}/dnms/dnms_{{proband}}_{chrom}_{config['name']}.{{method}}.{{filter}}.vcf.gz" for chrom in autosomal_chroms]
+    output:
+        f"{out_path}/dnms/dnms_{{proband}}_{config['name']}.{{method}}.{{filter}}.vcf.gz"
+    wildcard_constraints:
+        method = "(?:dng|dnm2|naive|fdng)",
+        filter= "(?:[a-zA-Z-]+)"
+    run:
+        input_str = " ".join(input)
+        shell(f"bcftools concat -Ov -o {output[0]} {input_str}")
+        shell(f"bcftools index -f {output[0]}")
+
+################################################################################
+##### PHASING DNMS
+################################################################################
+
+rule phase_dnms:
+    input: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.vcf.gz"
+    output: temp(f"{out_path}/dnms/phased_dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.tsv")
+    wildcard_constraints:
+        method = "(?:dng|dnm2|naive|fdng)",
+        filter= "(?:[a-zA-Z-]+)"
+    run:
+        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
+        trio_str = f"{trio['mcc_id']}|{trio['sire']}|{trio['dam']}"
+        trio_bams = get_trio_bams(wildcards.proband)
+        tmp_query = f"{out_path}/dnms/tmp_query_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
+        shell(f"bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' {input[0]} > {tmp_query}")
+        if os.stat(tmp_query).st_size == 0:
+            # If the file is empty, create an empty output file
+            shell(f"touch {output[0]}")
+        else:
+            df = pl.read_csv(tmp_query, separator="\t", new_columns=["chrom","pos","ref","alt"])
+            vcf_path = f"output/vcfs/{wildcards.chrom}_{config['name']}.vcf.gz"
+            df = df.with_columns(
+                id=pl.lit(wildcards.proband),
+                vcfs=pl.lit(f"{vcf_path}|{vcf_path}|{vcf_path}"),
+                vcf_ids=pl.lit(f"{trio_str}"),
+                cram=pl.lit(f"{trio_bams[0]}")
+            )
+            tmp_pmd_file = f"{out_path}/dnms/pmd_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
+            df.write_csv(tmp_pmd_file, separator="\t")
+            shell(f"python scripts/phase_my_denovos.py -dnmfile {tmp_pmd_file} -outfile {output[0]}")
+            shell(f"rm -f {tmp_pmd_file}")
+        shell(f"rm -f {tmp_query}")
+
+rule aggregate_phased_dnms:
+    input:
+        [f"{out_path}/dnms/phased_dnms_{{proband}}_{chrom}_{config['name']}.{{method}}.{{filter}}.tsv" for chrom in autosomal_chroms]
+    output:
+        f"{out_path}/dnms/phased_dnms_{{proband}}_{config['name']}.{{method}}.{{filter}}.tsv"
+    run:
+        shell(f"cat {input[0]} > {output[0]}")
+        for file in input[1:]:
+            shell(f"tail -n +2 {file} >> {output[0]}")
+
+################################################################################
+##### VALIDATING DNMs with 3rd generation offspring
+################################################################################
+
+def get_children_bams(wildacards, proband_id):
+    bams = []
+    children = trios.filter((pl.col("dam")==proband_id) | (pl.col("sire")==proband_id))
+    #print(children["mcc_id"])
+    for mcc_id in children["mcc_id"]:
+        #print(mcc_id)
+        bams.append(samples.filter(pl.col("mcc_id")==mcc_id)["bcram_path"][0])
+    #print(bams)
+    return bams
+
+
+rule mpileup_MCC05653_children_SNPs:
+    input: lambda wildcards: get_children_bams(wildcards,"MCC05653")
+    output: f"{out_path}/dnms/{{chrom}}_MCC05653_children.mpileup"
+    run:
+        tmp_mpileup = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.mpileup"
+        input_str = " ".join(input)
+        shell(f"bcftools mpileup -I -h 100 -r {wildcards.chrom} -a AD,QS,SP -f {path_to_ref} -Ou -o {output[0]} {input_str}")#I skip indel -h is less lenient with calls around homopolymers; AD,QS are necessary for DNM calling
+
+rule call_MCC05653_children_SNPs:
+    input: f"{out_path}/dnms/{{chrom}}_MCC05653_children.mpileup"
+    output: f"{out_path}/dnms/{{chrom}}_MCC05653_children.vcf.gz"
+    run:
+        tmp_call = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.raw.bcf"
+        tmp_filtered = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.filtered.bcf"
+        shell(f"bcftools call -mv -Ou -o {tmp_call} {input[0]}")
+        shell(f"bcftools filter -e \"QUAL/DP < 2 || MQ < 30 || MQBZ < -3 || RPBZ < -3 || RPBZ > 3 || FORMAT/SP > 32 || SCBZ > 3 || MAC < 1\" -Ou -o {tmp_filtered} {tmp_call}")# default from https://www.htslib.org/workflow/filter.html
+        shell(f"bcftools view -m2 -M2 {tmp_filtered} -Ou -o {output[0]}")
+
+rule aggregate_children_SNPs:
+    input:
+        [f"{out_path}/dnms/{chrom}_MCC05653_children.vcf.gz" for chrom in autosomal_chroms]
+    output:
+        f"{out_path}/dnms/MCC05653_children_{config['name']}.vcf.gz"
+    run:
+        input_str = " ".join(input)
+        shell(f"bcftools concat -Ov -o {output[0]} {input_str}")
+        shell(f"bcftools index -f {output[0]}")
+
+rule isec_MCC05653_dnms_with_children:
+    input: f"{out_path}/dnms/dnms_MCC05653_{config['name']}.{{method}}.{{filter}}.vcf.gz", f"{out_path}/dnms/MCC05653_children_{config['name']}.vcf.gz" 
+    output: directory(f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{{method}}_{{filter}}_{{prob}}")
+    wildcard_constraints:
+        method = "(?:dng|dnm2|naive|fdng)",
+        filter= "(?:[a-zA-Z-]+)",
+        prob = "(?:20|40|60|80|99)"
+    run:
+        prob_threshold = int(wildcards.prob)/100
+        shell(f"mkdir -p {output[0]}")
+        tmp_bcf = f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{wildcards.method}_{wildcards.filter}_{wildcards.prob}/tmp.bcf"
+        shell(f"bcftools filter -i \"FORMAT/DNM[0] >= {prob_threshold}\" -Oz -o {tmp_bcf} {input[0]}")
+        shell(f"bcftools index -f {tmp_bcf}")
+        shell(f"bcftools isec -p {output[0]} {tmp_bcf} {input[1]}") #Outdir/0000.vcf vai conter os FPs, 0002.vcf vai conter os TPs; calcular FDR FP/(FP+TP)
+        shell(f"bcftools stats {output[0]}/0000.vcf > {output[0]}/0000.stats")
+        shell(f"bcftools stats {output[0]}/0002.vcf > {output[0]}/0002.stats")
+        shell(f"bcftools query -f '%CHROM\t%POS\t%DP\t%MQ\t[%GT\t][%AD\t]\n' {output[0]}/0000.vcf > {output[0]}/fp_metrics.tsv")
+        shell(f"bcftools query -f '%CHROM\t%POS\t%DP\t%MQ\t[%GT\t][%AD\t]\n' {output[0]}/0002.vcf > {output[0]}/tp_metrics.tsv")
+
+
+## Validate DNMs by counting the number of identified DNMs in MCC05653 appear in at least one of their children (they have 7!)
+## Also count how many of 11519's DNMs appear in their children (1)
+## 11563 1 child
+## 11564 1 child
+## 11557 1 child
+
+# what proportion of the DNMs are being transmitted?
+
+"""
+##### OLD WAY OF CALLING DNMs
+
+## CREATE PED FILES -- ONE PER PROBAND
 rule create_ped_file:
     input:
         f"{out_path}/pedigrees/validated_trios.tsv"
     output:
-       f"{out_path}/dnms/{{proband}}.ped" 
+        f"{out_path}/dnms/{{proband}}.ped" 
     run:
         trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
         with open(output[0], 'w') as ped:
@@ -192,260 +490,4 @@ rule parse_stats:
             if i == 0:
                 print("\t".join(["proband", "num_snps"] + list(substitution_counts.keys())), file=fh)
             print("\t".join([proband, str(snp_count)] + [str(substitution_counts[substitution]) for substitution in substitution_counts.keys()]), file=fh)
-
-def get_trio_callability_beds(proband_id):
-    beds = []
-    trio_row = trios.filter(pl.col("mcc_id")==proband_id)
-    #print(trio_row)
-    assert trio_row.shape[0] == 1
-    for mcc_id in trio_row.select(["mcc_id","sire","dam"]):
-        beds.append(f"{out_path}/callable/gvcf/{mcc_id[0]}_10.callable.bed")
-    return beds
-
-#print(get_trio_callability_beds("MCC11250"))
-
-rule trio_callable:
-    input: lambda wildcards: get_trio_callability_beds(wildcards.proband)
-    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
-    wildcard_constraints:
-        proband="MCC[0-9]+"
-    params:
-        num_cov_genomes=2 # need to cover all genomes (greater than 2; out of three beds)
-    run:
-        out_bed = f"{out_path}/dnms/callable/{wildcards.proband}_10.callable.bed"
-        in_files_str = " ".join(input)
-        shell("bedtools multiinter -i {in_files_str} | awk 'BEGIN {{OFS=\"\\t\"}} $4 > {params.num_cov_genomes} {{print $1, $2, $3, $4}}' > {out_bed}")
-        shell(f"gzip {out_bed}")
-
-rule callable_coverage:
-    input: "data/ref/calJac4.chrom.sizes.bed", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
-    output: f"{out_path}/dnms/callable/{{proband}}_10.callable.coverage"
-    run:
-        shell(f"bedtools coverage -a {input[0]} -b {input[1]} > {output[0]}")
-
-
-def get_trio_bams(proband_id):
-    bams = []
-    trio_row = trios.filter(pl.col("mcc_id")==proband_id)
-    assert trio_row.shape[0] == 1
-    for mcc_id in trio_row.select(["mcc_id","sire","dam"]):
-        bams.append(samples.filter(pl.col("mcc_id")==mcc_id)["bcram_path"][0])
-    return bams
-
-rule bcf_mpileup:
-    input: lambda wildcards: get_trio_bams(wildcards.proband)
-    output: temp(f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.mpileup")
-    run:
-        shell(f"bcftools mpileup -h 100 --indel-bias 0.75 -r {wildcards.chrom} -a AD,QS,SP -f {path_to_ref} -Ou -o {output[0]} {input[0]} {input[1]} {input[2]}") # I want to err on the side of calling more indels to make sure SNP DNMs are real downstream
-
-rule bcf_call:
-    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.mpileup"
-    output: temp(f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf")
-    run:
-        tmp_vcf_samples = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}_vcf.samples"
-        tmp_samples = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.samples"
-        tmp_bcf = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.reheaded.bcf"
-        samples_with_discordant_names = f"{out_path}/dnms/{config['name']}.samples_with_discordant_names"
-        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
-        shell(f"bcftools call -V indels -mv -Ou -o {output[0]} {input[0]}")
-        shell(f"bcftools query -l {output[0]} > {tmp_vcf_samples}")
-        samples_in_vcf = []
-        with open(tmp_vcf_samples, 'r') as f:
-            for line in f:
-                samples_in_vcf.append(line.strip())
-        assert len(samples_in_vcf) == 3
-        if set([trio['mcc_id'], trio['sire'], trio['dam']]) != set(samples_in_vcf):
-            with open(samples_with_discordant_names, 'a') as f:
-                print(f"{trio['mcc_id']}\t{trio['sire']}\t{trio['dam']}\t{samples_in_vcf}", file=f)
-            print(f"Samples in VCF: {samples_in_vcf}")
-            print(f"Samples in trio: {trio['mcc_id']}, {trio['sire']}, {trio['dam']}")
-            shell(f"echo '{trio['mcc_id']}' > {tmp_samples}")
-            shell(f"echo '{trio['sire']}' >> {tmp_samples}")
-            shell(f"echo '{trio['dam']}' >> {tmp_samples}")
-            shell(f"bcftools reheader -s {tmp_samples} {output[0]} -o {tmp_bcf}")
-            shell(f"mv {tmp_bcf} {output[0]}")
-            shell(f"rm {tmp_vcf_samples} {tmp_samples}")
-
-
-rule bcf_filter:
-    input: f"{out_path}/dnms/{{proband}}_{{chrom}}_{config['name']}.raw.bcf", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz"
-    output: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz"
-    run:
-        tmp_filtered1 = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.filtered1.bcf"
-        tmp_filtered2 = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_{config['name']}.tmp.filtered2.vcf.gz"
-        shell(f"bcftools filter -e \"QUAL/DP < 2 || MQ < 30 || MQBZ < -3 || RPBZ < -3 || RPBZ > 3 || FORMAT/SP > 32 || SCBZ > 3\" -Ou -o {tmp_filtered1} {input[0]}")# default from https://www.htslib.org/workflow/filter.html
-        shell(f"bcftools view -m2 -M2 {tmp_filtered1} -Ou -o {tmp_filtered2}")
-        shell(f"bcftools +fill-tags {tmp_filtered2} -Oz -o {output[0]} -- -t FORMAT/VAF")
-
-rule bcf_dnm:
-    input: f"{out_path}/dnms/callset_{{proband}}_{{chrom}}_{config['name']}.filtered.vcf.gz", f"{out_path}/dnms/callable/{{proband}}_10.callable.bed.gz", "data/ref/calJac4.mappable.bed", f"{out_path}/high_mac_snps/{config['name']}.mac_7.sorted.bed.gz"
-    output: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.all.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad.vcf.gz", f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.cluster-callable-mappable-het-vaf-ad-mac.vcf.gz"
-    params: distance=20
-    wildcard_constraints:
-        method = "(?:dng|dnm2|naive|fdng)"
-    run:
-        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
-        proband_file = f"{out_path}/dnms/{wildcards.proband}_{wildcards.chrom}_proband_{config['name']}.smp" # bcftools filter need a file with sample names (or by index, but vcfs are not ordered grr)
-        shell(f"echo '{trio['mcc_id']}' > {proband_file}")
-        if wildcards.method == "fdng":
-            method_str = "--with-pPL --dnm-tag DNM:prob"
-        elif wildcards.method == "dng":
-            method_str = "--use-DNG --dnm-tag DNM:prob"
-        elif wildcards.method == "naive":
-            method_str = "--use-NAIVE --dnm-tag DNM:flag"
-        else:
-            method_str = "--dnm-tag DNM:prob"
-        tmp_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp.bcf"
-        tmp2_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp2.bcf"
-        # 0. call DNMs; just some minor filtering removing SNPs with no DNMs or super low DNM probability
-        shell(f"bcftools +trio-dnm2 -p {trio['mcc_id']},{trio['sire']},{trio['dam']} {method_str} -Ou -o {tmp_dnm} {input[0]}")
-        shell(f"bcftools view -e 'FORMAT/DNM[0]=\".\"' -Ou -o {tmp2_dnm} {tmp_dnm}")
-        shell(f"bcftools view -e \"FORMAT/DNM[@{proband_file}] < 0.05\" -Oz -o {output[0]} {tmp2_dnm}")
-        # 1. remove clusters
-        shell(f"python scripts/discard_snp_clusters.py {output[0]} {output[1]} --distance {params.distance}")
-        # 2. remove SNPs within low callability regions
-        tmp3_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp3.vcf"
-        shell(f"bedtools intersect -a {output[1]} -b {input[1]} -header -wa -u > {tmp3_dnm}")
-        shell(f"gzip -c {tmp3_dnm} > {output[2]}")
-        # 3. remove SNPs within low mappability regions
-        tmp4_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp4.vcf"
-        shell(f"bedtools intersect -a {output[2]} -b {input[2]} -header -wa -u > {tmp4_dnm}")
-        shell(f"gzip -c {tmp4_dnm} > {output[3]}")
-        # 5. remove SNPs that are not HET in the proband
-        shell(f"bcftools view -e \"GT[@{proband_file}]!='RA'\" -Oz -o {output[4]} {output[3]}")
-        # 4. remove SNPs with low VAF
-        if wildcards.method == "naive": # for some stupid reason bcftools trio-dnm2 changes the VAF to percent when not using naive
-            vaf_lower_thresh = 0.3
-            vaf_upper_thresh = 0.7
-        else:
-            vaf_lower_thresh = 30
-            vaf_upper_thresh = 70
-        shell(f"bcftools view -e \"FORMAT/VAF[@{proband_file}]<{vaf_lower_thresh} || FORMAT/VAF[@{proband_file}]>{vaf_upper_thresh}\" -Oz -o {output[5]} {output[4]}")
-        # 6. remove SNPs where min AD in parents is more than 1
-        shell(f"bcftools view -e \"min(FMT/AD[1:*]) > 1 || min(FMT/AD[2:*]) > 1\" -Oz -o {output[6]} {output[5]}")
-        # 6. remove SNPs with high MAC (now the last filter)
-        tmp6_dnm = f"{out_path}/dnms/dnms_{wildcards.proband}_{wildcards.chrom}_{config['name']}.{wildcards.method}.tmp6.vcf"
-        shell(f"bedtools subtract -a {output[6]} -b {input[3]} -header -wa -u > {tmp6_dnm}")
-        shell(f"gzip -c {tmp6_dnm} > {output[7]}")
-        # Remove all tmp files
-        shell(f"rm -f {tmp_dnm} {tmp2_dnm} {tmp3_dnm} {tmp4_dnm} {tmp6_dnm}")
-
-rule aggregate_bcf_dnms:
-    input:
-        [f"{out_path}/dnms/dnms_{{proband}}_{chrom}_{config['name']}.{{method}}.{{filter}}.vcf.gz" for chrom in chrom_sizes["chromosome"]]
-    output:
-        f"{out_path}/dnms/dnms_{{proband}}_{config['name']}.{{method}}.{{filter}}.vcf.gz"
-    wildcard_constraints:
-        method = "(?:dng|dnm2|naive|fdng)",
-        filter= "(?:[a-zA-Z-]+)"
-    run:
-        input_str = " ".join(input)
-        shell(f"bcftools concat -Ov -o {output[0]} {input_str}")
-        shell(f"bcftools index -f {output[0]}")
-
-rule phase_dnms:
-    input: f"{out_path}/dnms/dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.vcf.gz"
-    output: f"{out_path}/dnms/phased_dnms_{{proband}}_{{chrom}}_{config['name']}.{{method}}.{{filter}}.tsv"
-    wildcard_constraints:
-        method = "(?:dng|dnm2|naive|fdng)",
-        filter= "(?:[a-zA-Z-]+)"
-    run:
-        trio = trios.filter(pl.col("mcc_id") == wildcards.proband)[["mcc_id", "sire", "dam"]].to_dicts()[0]
-        trio_str = f"{trio['mcc_id']}|{trio['sire']}|{trio['dam']}"
-        trio_bams = get_trio_bams(wildcards.proband)
-        tmp_query = f"{out_path}/dnms/tmp_query_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
-        shell(f"bcftools query -f '%CHROM\t%POS\t%REF\t%ALT\n' {input[0]} > {tmp_query}")
-        if os.stat(tmp_query).st_size == 0:
-            # If the file is empty, create an empty output file
-            shell(f"touch {output[0]}")
-        else:
-            df = pl.read_csv(tmp_query, separator="\t", new_columns=["chrom","pos","ref","alt"])
-            vcf_path = f"output/vcfs/{wildcards.chrom}_{config['name']}.vcf.gz"
-            df = df.with_columns(
-                id=pl.lit(wildcards.proband),
-                vcfs=pl.lit(f"{vcf_path}|{vcf_path}|{vcf_path}"),
-                vcf_ids=pl.lit(f"{trio_str}"),
-                cram=pl.lit(f"{trio_bams[0]}")
-            )
-            tmp_pmd_file = f"{out_path}/dnms/pmd_{wildcards.proband}_{wildcards.chrom}_{wildcards.method}_{wildcards.filter}.tsv"
-            df.write_csv(tmp_pmd_file, separator="\t")
-            shell(f"python scripts/phase_my_denovos.py -dnmfile {tmp_pmd_file} -outfile {output[0]}")
-
-rule aggregate_phased_dnms:
-    input:
-        [f"{out_path}/dnms/phased_dnms_{{proband}}_{chrom}_{config['name']}.{{method}}.{{filter}}.tsv" for chrom in chrom_sizes["chromosome"]]
-    output:
-        f"{out_path}/dnms/phased_dnms_{{proband}}_{config['name']}.{{method}}.{{filter}}.tsv"
-    run:
-        shell(f"cat {input[0]} > {output[0]}")
-        for file in input[1:]:
-            shell(f"tail -n +2 {file} >> {output[0]}")
-
-def get_children_bams(wildacards, proband_id):
-    bams = []
-    children = trios.filter((pl.col("dam")==proband_id) | (pl.col("sire")==proband_id))
-    #print(children["mcc_id"])
-    for mcc_id in children["mcc_id"]:
-        #print(mcc_id)
-        bams.append(samples.filter(pl.col("mcc_id")==mcc_id)["bcram_path"][0])
-    #print(bams)
-    return bams
-
-#get_children_bams(None,"MCC05653")
-
-rule mpileup_MCC05653_children_SNPs:
-    input: lambda wildcards: get_children_bams(wildcards,"MCC05653")
-    output: f"{out_path}/dnms/{{chrom}}_MCC05653_children.mpileup"
-    run:
-        tmp_mpileup = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.mpileup"
-        input_str = " ".join(input)
-        shell(f"bcftools mpileup -I -h 100 -r {wildcards.chrom} -a AD,QS,SP -f {path_to_ref} -Ou -o {output[0]} {input_str}")#I skip indel -h is less lenient with calls around homopolymers; AD,QS are necessary for DNM calling
-
-rule call_MCC05653_children_SNPs:
-    input: f"{out_path}/dnms/{{chrom}}_MCC05653_children.mpileup"
-    output: f"{out_path}/dnms/{{chrom}}_MCC05653_children.vcf.gz"
-    run:
-        tmp_call = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.raw.bcf"
-        tmp_filtered = f"{out_path}/dnms/tmp_{wildcards.chrom}_MCC05653_children.filtered.bcf"
-        shell(f"bcftools call -mv -Ou -o {tmp_call} {input[0]}")
-        shell(f"bcftools filter -e \"QUAL/DP < 2 || MQ < 30 || MQBZ < -3 || RPBZ < -3 || RPBZ > 3 || FORMAT/SP > 32 || SCBZ > 3 || MAC < 1\" -Ou -o {tmp_filtered} {tmp_call}")# default from https://www.htslib.org/workflow/filter.html
-        shell(f"bcftools view -m2 -M2 {tmp_filtered} -Ou -o {output[0]}")
-
-rule aggregate_children_SNPs:
-    input:
-        [f"{out_path}/dnms/{chrom}_MCC05653_children.vcf.gz" for chrom in chrom_sizes["chromosome"]]
-    output:
-        f"{out_path}/dnms/MCC05653_children_{config['name']}.vcf.gz"
-    run:
-        input_str = " ".join(input)
-        shell(f"bcftools concat -Ov -o {output[0]} {input_str}")
-        shell(f"bcftools index -f {output[0]}")
-
-
-rule isec_MCC05653_dnms_with_children:
-    input: f"{out_path}/dnms/dnms_MCC05653_{config['name']}.{{method}}.{{filter}}.vcf.gz", f"{out_path}/dnms/MCC05653_children_{config['name']}.vcf.gz" 
-    output: directory(f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{{method}}_{{filter}}_{{prob}}")
-    wildcard_constraints:
-        method = "(?:dng|dnm2|naive|fdng)",
-        filter= "(?:[a-zA-Z-]+)",
-        prob = "(?:20|40|60|80|99)"
-    run:
-        prob_threshold = int(wildcards.prob)/100
-        shell(f"mkdir -p {output[0]}")
-        tmp_bcf = f"{out_path}/dnms/MCC05653_child-validation_{config['name']}_{wildcards.method}_{wildcards.filter}_{wildcards.prob}/tmp.bcf"
-        shell(f"bcftools filter -i \"FORMAT/DNM[0] >= {prob_threshold}\" -Oz -o {tmp_bcf} {input[0]}")
-        shell(f"bcftools index -f {tmp_bcf}")
-        shell(f"bcftools isec -p {output[0]} {tmp_bcf} {input[1]}") #Outdir/0000.vcf vai conter os FPs, 0002.vcf vai conter os TPs; calcular FDR FP/(FP+TP)
-        shell(f"bcftools stats {output[0]}/0000.vcf > {output[0]}/0000.stats")
-        shell(f"bcftools stats {output[0]}/0002.vcf > {output[0]}/0002.stats")
-        shell(f"bcftools query -f '%CHROM\t%POS\t%DP\t%MQ\t[%GT\t][%AD\t]\n' {output[0]}/0000.vcf > {output[0]}/fp_metrics.tsv")
-        shell(f"bcftools query -f '%CHROM\t%POS\t%DP\t%MQ\t[%GT\t][%AD\t]\n' {output[0]}/0002.vcf > {output[0]}/tp_metrics.tsv")
-
-
-## Validate DNMs by counting the number of identified DNMs in MCC05653 appear in at least one of their children (they have 7!)
-## Also count how many of 11519's DNMs appear in their children (1)
-## 11563 1 child
-## 11564 1 child
-## 11557 1 child
-
-# what proportion of the DNMs are being transmitted?
+"""

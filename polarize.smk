@@ -1,5 +1,6 @@
 import polars as pl
 import sys
+import subprocess
 
 # caution: path[0] is reserved for script path (or '' in REPL)
 sys.path.insert(1, './scripts')
@@ -21,7 +22,8 @@ chrom_sizes = pl.read_csv(path_to_chrom_sizes, separator="\t", has_header=False)
 chrom_sizes = chrom_sizes.rename({"column_1": "chromosome", "column_2": "size"})
 chrom_sizes = chrom_sizes.filter(
     ~(pl.col("chromosome").str.contains("Un") | pl.col("chromosome").str.contains("M") | pl.col("chromosome").str.contains("random"))
-).filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr3", "chr10", "chr20"]))#(["chr1","chr19", "chr20", "chr21"]))
+)#.filter(pl.col("chromosome").is_in(["chr1", "chr2", "chr3", "chr10", "chr20", "chr5"]))#(["chr1","chr19", "chr20", "chr21"]))
+autosomal_chroms = chrom_sizes.filter(~(pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y")))["chromosome"].to_list()[20:21]
 
 outgroup_samples = ["SRR14572114", "PD_0162"]#["PD_0162", "SAMN03275523"]# #"SAMN03275523", 
 
@@ -29,6 +31,21 @@ out_path = "output/ancestral_" + '-'.join(outgroup_samples)
 chunk_out_path = f"{out_path}/chunks/"
 
 out_polarizable = [f"{out_path}/{chrom}.polarizable_snps.tsv" for chrom in chrom_sizes["chromosome"].to_list()]
+
+
+### 447 way
+mamm_alignment_data_files = ["output/447way/447way_mammalian.hal", "output/447way/447way_mammalian.nh"]
+caljac_ref_fasta = "output/447way/calJac4_masked.fa"
+caljac_cactus_input = "output/447way/calJac4_input.txt"
+subtree_hal = "output/447way/PrimatesAnc047.hal"
+subtree_nh = "output/447way/PrimatesAnc047.nh"
+replaced_calJac_hal = "output/447way/PrimatesAnc047_replaced-calJac.txt"
+
+out_ancestral_fasta = f"output/ancestral/ancestor.fasta"
+out_lifted_snps = [f"output/ancestral/lifted_{chrom}_{config['name']}_snps-in-ref-panel.inverted.bed.gz" for chrom in autosomal_chroms]
+out_ancestral_loc_vcfs = [f"output/ancestral/{chrom}_{config['name']}_highcov-notchimeric.phased.ancestral_locations.vcf.gz" for chrom in autosomal_chroms]
+
+out_mafs = [f"output/ancestral/{chrom}_calJac4-ancestor.maf" for chrom in autosomal_chroms[0:2]]
 
 """
 path_zoonomia_meta = "data/meta/zoonomia_spp_metadata.txt"
@@ -73,10 +90,9 @@ out_polarizable = [f"{out_path}/{chrom}.polarizable_snps.merged.sorted.bed.gz" f
 out_swap_to_polarize = [f"{out_path}/{chrom}.swap_to_polarize.sorted.tsv.gz" for chrom in chrom_sizes["chromosome"].to_list()]
 out_unpolarizable = [f"{out_path}/{chrom}.unpolarizable.merged.sorted.bed.gz" for chrom in chrom_sizes["chromosome"].to_list()]
 
-out_saguinus_fqs = ["data/saguinus_fqs/SRR14572114_1.fastq.gz", "data/saguinus_fqs/SRR14572114_2.fastq.gz"]
 
 rule all:
-    input: out_polarizable, out_swap_to_polarize, out_unpolarizable, out_saguinus_fqs
+    input: mamm_alignment_data_files, out_ancestral_fasta, out_lifted_snps, out_ancestral_loc_vcfs
 
 checkpoint create_chunks:
     input: path_to_fasta
@@ -84,12 +100,6 @@ checkpoint create_chunks:
     params: chunk_size=100_000_000
     run:
         os.system(f"./scripts/split_genome.sh {params.chunk_size} {input}.fai {chunk_out_path}")
-
-
-rule download_saguinus_fq:
-    output: "data/saguinus_fqs/SRR14572114_{num}.fastq.gz"
-    run:
-        shell(f"wget ftp://ftp.sra.ebi.ac.uk/vol1/fastq/SRR145/014/SRR14572114/SRR14572114_{wildcards.num}.fastq.gz -O {output}")
 
 
 def aggregate_chunks(wildcards, suffix=".polarizable_snps.tsv"):
@@ -177,6 +187,182 @@ rule cat_unpolarizable:
 # bcftools index output/ancestral/chr1_1_1000000.filtered.bcf
 # bcftools view -R polarizable_snps.tsv -Ob -o polarizable_snps.bcf output/ancestral/chr1_1_1000000.filtered.bcf
 # python3 scripts/swap_ref_alt.py polarizable_snps.bcf change_to_alt.tsv polarized_snps.bcf
+
+rule download_447way_mammalian:
+    output: mamm_alignment_data_files
+    run:
+        shell(f"wget -O {output[0]} https://cgl.gi.ucsc.edu/data/cactus/447-mammalian-2022v1.hal")
+        shell(f"wget -O {output[1]} https://cgl.gi.ucsc.edu/data/cactus/447-mammalian-2022v1.nh")
+        shell(f"echo \"3a9dbc922f36b149d89d2c6a60244832  {output[0]}\" | md5sum -c -")
+
+rule download_masked_calJac4:
+    input: mamm_alignment_data_files[1]
+    output: caljac_ref_fasta, caljac_cactus_input
+    run:
+        gziped_file = output[0]+".gz"
+        shell(f"wget -O {gziped_file} https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/bigZips/calJac4.fa.masked.gz")
+        shell(f"gunzip {gziped_file}")
+        caljac_branch_length = subprocess.check_output(f"nw_distance -m p {input[0]} Callithrix_jacchus", shell=True).decode().strip()
+        with open(output[1], "w") as fh:
+            print(f"Callithrix_jacchus\t{output[0]}\t{caljac_branch_length}", file=fh)
+
+rule get_hal_subtree:
+    input: mamm_alignment_data_files
+    output: subtree_hal, subtree_nh
+    container: "cactus.sif"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        halExtract --root PrimatesAnc047 {input[0]} {output[0]}
+        halStats --tree {output[0]} > {output[1]}
+        """
+
+rule prepare_cactus_update:
+    input: subtree_hal=subtree_hal, subtree_nh=subtree_nh, cactus_input=caljac_cactus_input
+    output: "output/447way/update_commands.tmp.sh"
+    container: "cactus.sif"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        cactus-update-prepare replace {input.subtree_hal} {input.cactus_input} --genome Callithrix_jacchus --outDir ./steps --jobStore ./tmp > {output}
+        chmod +x {output}
+        """
+
+rule edit_cactus_update_commands:
+    input: "output/447way/update_commands.tmp.sh"
+    output: "output/447way/update_commands.sh"
+    run:
+        shell(f"sed -i 's/--realTimeLogging //g' {input} > {output}")
+
+rule execute_cactus_update:
+    input: "output/447way/update_commands.sh"
+    output: "output/447way/replaced_calJac_hal.txt"
+    container: "cactus.sif"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        {input}
+        touch {output}
+        """
+"""
+## generated by : /home/cactus/cactus_env/bin/cactus-update-prepare add node output/447way/PrimatesAnc047.hal output/447way/calJac4_input.txt --genome PrimatesAnc232 --outDir ./steps --jobStore ./tmp
+## date : 2025-01-10 15:23:32.190473
+## cactus commit : 20488aeb80c3ef985034e538b36ad97ed632cad2
+## wrapping : /home/cactus/cactus_env/bin/cactus-prepare ./steps/seq_file.in --outDir ./steps --outSeqFile ./steps/seq_file.out --jobStore ./tmp --preprocessBatchSize 1 --outHal ./steps/PrimatesAnc232.hal --cactusOptions '--realTimeLogging --logInfo --retryCount 0'
+
+
+## Preprocessor
+cactus-preprocess ./tmp/2 ./steps/seq_file.in ./steps/seq_file.out --inputNames calJac4 --realTimeLogging --logInfo --retryCount 0  --logFile ./steps/logs/preprocess-calJac4.log
+
+## Alignment
+
+### Round 0
+cactus-blast ./tmp/3 ./steps/seq_file.out ./steps/PrimatesAnc232.paf --root PrimatesAnc232 --realTimeLogging True --logInfo --retryCount 0  --logFile ./steps/logs/blast-PrimatesAnc232.log --includeRoot --configFile cactus_config.xml
+cactus-align ./tmp/4 ./steps/seq_file.out ./steps/PrimatesAnc232.paf ./steps/PrimatesAnc232.hal --root PrimatesAnc232 --realTimeLogging True --logInfo --retryCount 0  --logFile ./steps/logs/align-PrimatesAnc232.log --includeRoot --configFile cactus_config.xml
+
+## Alignment update
+halReplaceGenome --bottomAlignmentFile ./steps/PrimatesAnc232.hal --topAlignmentFile output/447way/PrimatesAnc047.hal output/447way/PrimatesAnc047.hal PrimatesAnc232 --hdf5InMemory
+
+## Alignment validation
+halValidate --genome PrimatesAnc232 output/447way/PrimatesAnc047.hal --hdf5InMemory
+
+## cactus-blast, cactus-align --realTimeLogging needs True (but not cactus-preprocess)
+## cactus-blast, cactus-align issue with multi-furcations, so I created a new XML that allows multi-furcations
+
+"""
+
+rule add_fourth_column_to_bed:
+    input: f"output/refpanel/{{chrom}}_{config['name']}_snps_in_ref_panel.bed"
+    output: temp(f"output/refpanel/{{chrom}}_{config['name']}_snps_in_ref_panel.4col.bed")
+    run:
+        shell(f"awk '{{{{print $0 \"\\t\" $1 \":\" $2 \"-\" $3}}}}' {input} > {output}")
+
+
+rule liftover_winspp_snps_to_ancestral_coordinates:
+    input: snps_bed = f"output/refpanel/{{chrom}}_{config['name']}_snps_in_ref_panel.4col.bed", hal_file = subtree_hal, replaced_hal = "output/447way/replaced_calJac_hal.txt"
+    output: temp(f"output/ancestral/lifted_{{chrom}}_{config['name']}_snps-in-ref-panel.bed")
+    params:
+        ancestor_name = "PrimatesAnc145", # Node below Callimico,
+        target_genome = "calJac4"
+    container: "cactus.sif"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        halLiftover --bedType 4 {input.hal_file} {params.target_genome} {input.snps_bed} {params.ancestor_name} {output}
+        """
+
+rule invert_bed:
+    input: f"output/ancestral/lifted_{{chrom}}_{config['name']}_snps-in-ref-panel.bed"
+    output: f"output/ancestral/lifted_{{chrom}}_{config['name']}_snps-in-ref-panel.inverted.bed.gz"
+    run:
+        tmp_file = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'file.bed')
+        out_nogz = output[0].replace(".gz", "")
+        shell(f"awk '{{{{split($4, a, \"[:-]\"); print a[1], a[2], a[3], $1\":\"$2\"-\"$3}}}}' OFS='\t' {input} > {tmp_file}")
+        shell(f"sort-bed --tmpdir /mnt/scratch/rodrigmu --max-mem 8G {tmp_file} > {out_nogz}")
+        shell(f"bgzip {out_nogz}")
+        shell(f"tabix -p bed {output}")
+        shell(f"rm {tmp_file}")
+
+rule annotate_vcf_with_ancestral_locations:
+    input: vcf = f"output/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz", bed = f"output/ancestral/lifted_{{chrom}}_{config['name']}_snps-in-ref-panel.inverted.bed.gz"
+    output: f"output/ancestral/{{chrom}}_{config['name']}_highcov-notchimeric.phased.ancestral_locations.vcf.gz"
+    run:
+        tmp_conf = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'file.toml')
+        conf_str = f"""
+        [[annotation]]
+        file="{input.bed}"
+        columns=[4]
+        names=["ancestral_location"]
+        ops=["self"]
+        """
+        with open(tmp_conf, 'w') as fh:
+            fh.write(conf_str)
+        ungz_vcf = output[0].replace(".gz", "")
+        shell(f"vcfanno {tmp_conf} {input.vcf} > {ungz_vcf}")
+        shell(f"bgzip {ungz_vcf}")
+        shell(f"tabix -p vcf {output}")
+        shell(f"rm {tmp_conf}")
+
+rule annotate_vcf_with_ancestral_states:
+    input: vcf = f"output/ancestral/{{chrom}}_{config['name']}_highcov-notchimeric.phased.ancestral_locations.vcf.gz", bed = "output/ancestral/ancestral_states.tsv"
+    output: temp(f"output/ancestral/{{chrom}}_{config['name']}_highcov-notchimeric.phased.ancestral_states.vcf.gz")
+    run:
+        shell(f"python3 scripts/annotate_vcf_with_ancestral_states.py {input.vcf} {input.bed} {output}")
+
+rule get_ancestor_fasta:
+    input: hal_file = "output/447way/PrimatesAnc047_with_calJac4.hal"
+    output: "output/ancestral/ancestor.fasta"
+    params:
+        ancestor_name = "PrimatesAnc145" # Node below Callimico
+    container: "cactus.sif"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        hal2fasta {input.hal_file} {params.ancestor_name} > {output}
+        """
+
+rule get_calJac_ancestor_maf:
+    input: hal_file = "output/447way/PrimatesAnc047_with_calJac4.hal", bed_file = f"output/refpanel/{{chrom}}_{config['name']}_snps_in_ref_panel.bed"
+    output: "output/ancestral/{chrom}_calJac4-ancestor.maf"
+    params:
+        ref_genome = "calJac4",
+        target_genome = "PrimatesAnc145"
+    container: "cactus.sif"
+    resources:
+        threads=20,
+        mem="160G"
+    shell:
+        """
+        cd /mnt/scratch/rodrigmu/marmoset-analyses
+        cactus-hal2maf ./jobStore_{wildcards.chrom} {input.hal_file} {output} --refGenome {params.ref_genome} --targetGenome {params.target_genome} --chunkSize 1000000 --workDir ./tmp --bedRanges {input.bed_file}
+        taffy index -i {output}
+        """
+
+rule get_ancestral_states:
+    input: ancestor_fasta = "output/ancestral/ancestor.fasta", liftovered_snps = "output/ancestral/liftovered_snps.bed"
+    output: "output/ancestral/ancestral_states.tsv"
+    run:
+        shell(f"python3 scripts/populate_bed_with_states.py {input.ancestor_fasta} {input.liftovered_snps} {output}")
 
 """
 rule download_241mammalian_nh:
