@@ -23,6 +23,7 @@ def get_ref_pos_from_bed_interval(bed_interval):
 def get_ancestral_state(anc_fasta, ancestral_location):
     if ancestral_location is None:
         return "N"
+    #print(ancestral_location, flush=True)
     chrom, str_start_end = ancestral_location.split(":")
     start, end = str_start_end.split("-")
     pos = int(end)
@@ -57,8 +58,10 @@ def annotate_vcf(input_vcf, ancestor_fasta, output_vcf, swap_ref_alt=False, filt
     print("Annotating VCF", flush=True)
     for vcf_record in vcf_in:
         ancestral_state = get_ancestral_state(anc_fasta, vcf_record.INFO.get("ancestral_location"))
+        vcf_record.INFO["AA"] = ancestral_state
         count_total += 1
         if (ancestral_state != vcf_record.REF) and (ancestral_state != vcf_record.ALT[0]):
+            #print(vcf_record.CHROM, vcf_record.POS, ancestral_state, vcf_record.REF, vcf_record.ALT[0], flush=True)
             count_unpol += 1
             if filter_unpolarizable:
                 vcf_record.FILTER = ["UNPOL"]  # Set FILTER field to UNPOL
@@ -69,8 +72,8 @@ def annotate_vcf(input_vcf, ancestor_fasta, output_vcf, swap_ref_alt=False, filt
                 count_ref_anc += 1
             elif ancestral_state == vcf_record.ALT[0]:
                 count_alt_anc += 1
-            if swap_ref_alt:
-                swap_alleles(vcf_record)
+                if swap_ref_alt:
+                    swap_alleles(vcf_record)
             vcf_out.write_record(vcf_record)
     vcf_out.close()
     vcf_in.close()

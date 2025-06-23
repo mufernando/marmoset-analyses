@@ -1,0 +1,4 @@
+name: "mcc-refpanel-and-t2t"
+vcf_path: "/home/groups/ConradLab/primeseq/43/@files/sequenceOutputPipeline/SequenceOutput_2025-06-16_11-20-07/RefInds-MCC_2T2T_3Joanna.gfiltered.filtered.selectVariants.vcf.gz"
+output_path: "output/mcc-refpanel-and-t2t"
+remove_samples: ["NEX1-10", "NEX1-19", "SAMN03275522","SAMN03275523"]

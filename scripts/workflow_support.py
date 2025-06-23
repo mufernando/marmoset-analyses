@@ -30,42 +30,14 @@ def read_admixture_cv(file_path):
     return K_values, CV_errors
 
 class ParallelTqdm(Parallel):
-    """joblib.Parallel, but with a tqdm progressbar
-    from gist: https://gist.github.com/tsvikas/5f859a484e53d4ef93400751d0a116de
-
-    Additional parameters:
-    ----------------------
-    total_tasks: int, default: None
-        the number of expected jobs. Used in the tqdm progressbar.
-        If None, try to infer from the length of the called iterator, and
-        fallback to use the number of remaining items as soon as we finish
-        dispatching.
-        Note: use a list instead of an iterator if you want the total_tasks
-        to be inferred from its length.
-    desc: str, default: None
-        the description used in the tqdm progressbar.
-    disable_progressbar: bool, default: False
-        If True, a tqdm progressbar is not used.
-    show_joblib_header: bool, default: False
-        If True, show joblib header before the progressbar.
-    Removed parameters:
-    -------------------
-    verbose: will be ignored
-    Usage:
-    ------
-    >>> from joblib import delayed
-    >>> from time import sleep
-    >>> ParallelTqdm(n_jobs=-1)([delayed(sleep)(.1) for _ in range(10)])
-    80%|████████  | 8/10 [00:02<00:00,  3.12tasks/s]
-    """
 
     def __init__(
         self,
         *,
-        total_tasks: int | None = None,
-        desc: str | None = None,
-        disable_progressbar: bool = False,
-        show_joblib_header: bool = False,
+        total_tasks,
+        desc,
+        disable_progressbar,
+        show_joblib_header,
         **kwargs
     ):
         if "verbose" in kwargs:

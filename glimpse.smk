@@ -10,8 +10,7 @@ path_qual_stats = f"output/bcfstats/plots_all_{config['name']}/vc_qual_stats.tsv
 # Read samples metadata
 samples = pl.read_csv(samples_path, separator="\t", has_header=True)
 high_coverage_samples = pl.read_csv(path_high_coverage_samples, separator="\t", has_header=False)["column_1"].to_list()
-low_coverage_samples = list(set(samples["mcc_id"]) - set(high_coverage_samples))
-low_coverage_samples = [sample for sample in low_coverage_samples if "SAMN" not in sample]
+low_coverage_samples = list(set(samples["mcc_id"]) - set(high_coverage_samples) - set(["SAMN03275523", "SAMN03275522"]))
 qual_stats = pl.read_csv(path_qual_stats, separator="\t", has_header=True)
 
 # Read chrom sizes metadata
@@ -28,19 +27,21 @@ selected_chroms = ["chr1", "chr2", "chr5", "chr10", "chr20"]
 autosomal_chroms = chrom_sizes.filter(~(pl.col("chromosome").str.contains("X") | pl.col("chromosome").str.contains("Y")))["chromosome"].to_list()
 all_chroms = chrom_sizes["chromosome"].to_list()
 
-## potential individuals for imputation accuracy
-test_individuals = ["MCC11934","MCC04937"] #TODO: need a rule/function to select this individual
-# {'MCC06527', 'MCC11724', 'MCC06564', 'MCC06403', 'MCC11852', 'MCC02535', 'MCC02574', 'MCC02547', 'MCC11823', 'MCC13616', 'MCC02023', 'MCC02542', 'MCC06385', 'MCC06532', 'MCC11861', 'MCC06389', 'MCC10427', 'MCC06408', 'MCC06446', 'MCC11156', 'MCC11225', 'MCC04937', 'MCC11831', 'MCC11074', 'MCC02551', 'MCC12509', 'MCC11934', 'MCC11263', 'MCC06528', 'MCC06386'}
-
 
 # Outputs
 
 phased_out = [f"{out_path}/glimpse/{chrom}_{config['name']}.imputed.vcf.gz" for chrom in autosomal_chroms] # .phased samples phasing, but we will do phasing later with SHAPETI5
-concordance_out = [f"{out_path}/glimpse/concordance/{individual}_{chrom}_{config['name']}.rsquare.grp.pdf" for individual in test_individuals for chrom in autosomal_chroms[0:5]]
+concordance_out = ["output/glimpse/concordance_plots.done"]
 
 
 rule all:
     input: phased_out, concordance_out
+
+rule get_test_individuals:
+    input: ibis = "output/refpanel/ibis/kinship_coefficients_mcc-838-fixed.coef", meta = "output/refpanel/imputation_test_samples.txt"
+    output: txt_out = "output/refpanel/imputation_test_samples.txt", ipynb_out = "output/refpanel/imputation_test_samples.ipynb"
+    run:
+        shell("papermill scripts/find_imputation_test_individuals.ipynb {output.ipynb_out} -p path_ibis {input.ibis} -p path_meta {input.meta} -p path_out {output.txt_out}")
 
 rule index_vcf:
     input: f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz"
@@ -50,20 +51,22 @@ rule index_vcf:
         shell("bcftools index -f {input}")
 
 rule remove_test_ind_from_panel:
-    input: f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz", f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz.csi"
+    input: vcf = f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz", vcf_csi = f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz.csi", test_inds = "output/refpanel/imputation_test_samples.txt"
     output: f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.no-test-ind.phased.vcf.gz", f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.no-test-ind.phased.vcf.gz.csi"
-    params:
-        test_inds = test_individuals
     run:
-        inds_str = ",".join(params.test_inds)
-        shell("bcftools view -s ^{inds_str} -m2 -M2 --min-ac=1 {input[0]} -Oz -o {output[0]}")
+        shell("bcftools view -S ^{input.test_inds} -m2 -M2 --min-ac=1 {input.vcf} -Oz -o {output[0]}")
         shell("bcftools index -f {output[0]}")
 
 def get_depth(wildcards):
     return qual_stats.filter(pl.col("sample") == wildcards.sample, pl.col("chrom")=="all")["overall_mean_depth"].item()
 
+checkpoint wait_for_test_individuals:
+    input: "output/refpanel/imputation_test_samples.txt"
+    output: touch("output/refpanel/imputation_test_samples.done")
 
 def get_sample_bam(wildcards):
+    checkpoints.wait_for_test_individuals.get()
+    test_individuals = pl.read_csv("output/refpanel/imputation_test_samples.txt", has_header=False, separator="\t")["column_1"].to_list()
     if wildcards.sample in test_individuals:
         return f"{out_path}/glimpse/test_ind/downsampled-bam_{wildcards.sample}.cram"
     else:
@@ -133,12 +136,21 @@ rule compute_GLs:
         # Clean up temp file
         shell("rm {tmp_out} {tmp_sample_file}")
 
+def get_merge_gl_inputs(wildcards):
+    checkpoints.wait_for_test_individuals.get()
+    test_individuals = pl.read_csv("output/refpanel/imputation_test_samples.txt", has_header=False, separator="\t")["column_1"].to_list()
+    return [f"{out_path}/glimpse/gls/{{chrom}}_{sample}_{config['name']}.vcf.gz" for sample in low_coverage_samples+test_individuals]
+
 rule merge_GLs:
-    input: [f"{out_path}/glimpse/gls/{{chrom}}_{sample}_{config['name']}.vcf.gz" for sample in low_coverage_samples+test_individuals]
+    input: get_merge_gl_inputs
     output: f"{out_path}/glimpse/gls/{{chrom}}_{config['name']}.vcf.gz"
-    run:
-        shell("bcftools merge {input} -Oz -o {output}")
-        shell("bcftools index -f {output}")
+    wildcard_constraints:
+        chrom = "chr[0-9]+"
+    shell:
+        """
+        bcftools merge {input} -Oz -o {output}
+        bcftools index -f {output}
+        """
 
 rule chunk_chrom:
     input: f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.no-test-ind.phased.vcf.gz", f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.no-test-ind.phased.vcf.gz.csi"
@@ -155,13 +167,15 @@ rule run_GLIMPSE:
     output: f"{out_path}/glimpse/gls/{{chrom}}_{{chunk}}_{config['name']}.vcf.gz"
     container: "glimpse.sif"
     wildcard_constraints:
-        chunk = "\d+"
+        chunk = "[0-9]+"
+    resources:
+        threads = 4
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
         irg=$(awk -v chunk={wildcards.chunk} 'NR==(chunk+1) {{print $3}}' {input.chunks})
         org=$(awk -v chunk={wildcards.chunk} 'NR==(chunk+1) {{print $4}}' {input.chunks})
-        GLIMPSE_phase_v1.1.1 --input {input.vcf} --reference {input.ref} --map {input.gmap} --input-region $irg --output-region $org --output {output}
+        GLIMPSE_phase_v1.1.1 --input {input.vcf} --reference {input.ref} --map {input.gmap} --input-region $irg --output-region $org --output {output} --thread {resources.threads}
         bcftools index -f {output}
         """
         # TBD: --impute-reference-only-variants, will impute variants not seen by the caller/reads but that is present in the reference panel
@@ -245,3 +259,12 @@ rule plot_glimpse_concordance:
         """
         python scripts/plot_glimpse_concordance.py {input} {output}
         """
+
+def get_concordance_plot_outputs(wildcards):
+    checkpoints.wait_for_test_individuals.get()
+    test_individuals = pl.read_csv("output/refpanel/imputation_test_samples.txt", has_header=False, separator="\t")["column_1"].to_list()
+    return [f"{out_path}/glimpse/concordance/{individual}_{chrom}_{config['name']}.rsquare.grp.pdf" for individual in test_individuals for chrom in autosomal_chroms[0:5]]
+
+rule concordance_plots:
+    input: get_concordance_plot_outputs
+    output: touch("output/glimpse/concordance_plots.done")

@@ -13,7 +13,7 @@ mappable_bed = "data/ref/calJac4.mappable.bed"
 cpg_annotation = "data/ref/cpgIslandExt.bed.gz"
 recoded_demo = "data/meta/recoded_demo.tsv"
 rule all:
-    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo]
+    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo], "data/ref/calJac4.ncbiRefSeq.gtf"
 
 rule get_cpg_annotation:
     output: cpg_annotation
@@ -84,7 +84,7 @@ rule chroms_bed:
         shell("awk '{{print $1 \"\t0\t\" $2}}' {input} > {output}")
 
 rule fetch_mcc_tables:
-    input: "scripts/fetch_mcc_tables.R"
+    input: ancient("scripts/fetch_mcc_tables.R")
     output: mcc_tables
     shell:
         "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]} {output[2]}"
@@ -146,6 +146,11 @@ rule recode_demo_source:
             .otherwise(pl.col("colony"))
             .alias("mit_source")
         )
+        # Samples from WNPRC that start with cja are different from the other WNPRC samples
+        demo = demo.with_columns(recoded_source = pl.when(pl.col("originalid").str.starts_with("cja"), pl.col("colony")=="WNPRC")
+            .then(pl.lit("WNPRC-A"))
+            .otherwise(pl.col("recoded_source"))
+        )
         other_samples = pl.DataFrame({"id":["SAMN03275526", "SAMN03275525", "SAMN03275524", "SAMN03275523", "SAMN03275522"], "source": ["calJac", "calJac", "calJac", "calGeo", "calKuh"]})
         other_samples = other_samples.with_columns(
             pl.col("source").alias("recoded_source"),
@@ -184,3 +189,11 @@ rule run_ped_ipynb:
     output: "output/pedigrees/plotted_pedigrees.ipynb"
     shell:
         "papermill scripts/plot_pedigrees.ipynb {output[0]} -p path_ped_tsv {input[0]} -p path_genomics_tsv {input[1]} -p path_prime_ped_tsv {input[2]}"
+
+rule get_gtf:
+    output: "data/ref/calJac4.ncbiRefSeq.gtf"
+    run:
+        tmp_out = "data/ref/calJac4.ncbiRefSeq.gtf.gz"
+        shell("wget -O {tmp_out} https://hgdownload.soe.ucsc.edu/goldenPath/calJac4/bigZips/genes/ncbiRefSeq.gtf.gz")
+        shell("gunzip {tmp_out}")
+        

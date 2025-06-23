@@ -118,7 +118,7 @@ rule site_level_filters:
         dp_lower = df.filter(pl.col("")=="DP").select("1%").item()
         dp_upper = df.filter(pl.col("")=="DP").select("99%").item()
         dp_expression = f"vc.hasAttribute('DP') && (DP > {dp_upper} || DP < {dp_lower})"
-        excesshet_upper = df.filter(pl.col("")=="ExcessHet").select("99%").item()
+        excesshet_upper = df.filter(pl.col("")=="ExcessHet").select("98%").item()
         excesshet_expression = f"vc.hasAttribute('ExcessHet') && ExcessHet > {excesshet_upper}"
         shell(f"gatk IndexFeatureFile -I {input[0]}")
         shell(f"gatk VariantFiltration -R {input[2]} -V {input[0]} --filter-expression \"{basic_site_filters_exp}\" --filter-name Basic --filter-expression \"{dp_expression}\" --filter-name ExtremeDP --filter-expression \"{excesshet_expression}\" --filter-name ExtremeExcessHet -O {output}")
@@ -162,7 +162,7 @@ rule annotate_with_ab:
     input: f"{outpath}/genotypeMasked.siteFiltered.subsetSamples.scattered.{{chrom}}.{{chunk}}.vcf.gz"
     output: temp(f"{outpath}/filteredAB.genotypeMasked.siteFiltered.subsetSamples.scattered.{{chrom}}.{{chunk}}.vcf.gz")
     params:
-        fail_threshold = 20
+        fail_threshold = 15
     wildcard_constraints:
         chunk = "\d+-\d+"
     run:

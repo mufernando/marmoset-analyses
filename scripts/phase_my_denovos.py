@@ -30,7 +30,7 @@ def parse_args():
     args = parser.parse_args()
     return(args)
 
-def phase_my_dnm(vcf_ids,pos,chrom,ref,alt,vcfs,idcram,window = 2000):
+def phase_my_dnm(vcf_ids,pos,chrom,ref,alt,vcfs,idcram,window = 1_000):
     '''
     Phase my de novo!
     Returns numpy array with information about phase information for de novo SNV. 
