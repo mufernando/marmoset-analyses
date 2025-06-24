@@ -43,17 +43,16 @@ autosomal_chroms = chrom_sizes.filter(~(pl.col("chromosome").str.contains("X") |
 
 
 # PCA output files
-pca_out = [f"{out_path}/pca/all_{config['name']}.eigenval"]
-pca_plots_out = [f"{out_path}/pca/all_{config['name']}.ipynb"]
+pca_out = [f"{out_path}/pca/high-cov_{config['name']}.eigenval", f"{out_path}/pca/low-cov_{config['name']}.sscore"]
 
-admixture_out = [f"{out_path}/admixture/CV_all_{config['name']}.pdf"]
+
+admixture_out = [f"{out_path}/admixture/CV_high-cov_{config['name']}.pdf"]
 
 out_fst = [ f"{out_path}/fst/all_{config['name']}.fst.summary"]
 
 rule all:
     input: 
         pca_out,
-        pca_plots_out,
         out_fst
 
 ## Splitting and adjusting the original VCF file
@@ -77,16 +76,12 @@ rule split_vcf_and_adjust:
         tmp2 = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp2.bcf')
         shell(f"sed 's/_/-/g' {input[2]} | paste {input[2]} - > {tmp_rename_map}")
         shell(f"bcftools reheader -s {tmp_rename_map} {input[0]} -o {tmp_renamed_vcf}")
-        if config["remove_samples"]:
-            samples_to_remove = ",".join(config["remove_samples"])
-            shell(f"bcftools view {tmp_renamed_vcf} --force-samples -s ^{samples_to_remove} -Ob -o {tmp2}")
-        else:
-            shell(f"mv {tmp_renamed_vcf} {tmp2}")
+        shell(f"mv {tmp_renamed_vcf} {tmp2}")
         shell(f"bcftools index {tmp2}")
         shell("bcftools view --min-ac=1 --types snps -m 2 -M 2 --threads {resources.threads} -Ob -r {wildcards.chrom} {tmp2} -o {tmp1}")
         shell("bcftools +setGT {tmp1} -Oz -o {output[0]} -- -t q -n . -i 'FORMAT/DP<2'")
         shell("bcftools index {output[0]}")
-        shell("rm {tmp_renamed_vcf} {tmp_rename_map} {tmp1} {tmp2}")
+        shell("rm {tmp_rename_map} {tmp1} {tmp2}")
 
 
 rule renamed_samples_from_vcf:
@@ -94,6 +89,19 @@ rule renamed_samples_from_vcf:
     output: f"{out_path}/vcfs/renamed_samples_{config['name']}.tsv"
     run:
         shell(f"bcftools query -l {input[0]} | sed 's/_/-/g' > {output[0]}")
+
+rule get_low_and_high_coverage_sets:
+    input: f"{out_path}/vcfs/renamed_samples_{config['name']}.tsv"
+    output:
+        low_coverage_samples = f"{out_path}/vcfs/low-cov-samples_{config['name']}.tsv",
+        high_coverage_samples = f"{out_path}/vcfs/high-cov-samples_{config['name']}.tsv"
+    run:
+        df = pl.read_csv(input[0], separator="\t", has_header=False)
+        df = df.with_columns(column_2 = pl.col("column_1"))
+        high_cov = df.filter(~pl.col("column_1").is_in(["NEX1-10", "NEX1-19"]))
+        low_cov = df.filter(pl.col("column_1").is_in(["NEX1-10", "NEX1-19"]))
+        high_cov.write_csv(output.high_coverage_samples, separator="\t", include_header=False)
+        low_cov.write_csv(output.low_coverage_samples, separator="\t", include_header=False)
 
 # Analyses with the reference panel
 
@@ -113,26 +121,42 @@ rule concat_chrom_plink:
     input:
         plink_beds=[f"{out_path}/plink/{chrom}_{config['name']}.bed" for chrom in autosomal_chroms],
         plink_fams=[f"{out_path}/plink/{chrom}_{config['name']}.fam" for chrom in autosomal_chroms],
-        plink_bims=[f"{out_path}/plink/{chrom}_{config['name']}.bim" for chrom in autosomal_chroms]
+        plink_bims=[f"{out_path}/plink/{chrom}_{config['name']}.bim" for chrom in autosomal_chroms],
+        low_cov_samples=f"{out_path}/vcfs/low-cov-samples_{config['name']}.tsv",
+        high_cov_samples=f"{out_path}/vcfs/high-cov-samples_{config['name']}.tsv"
     output:
         bed=temp(f"{out_path}/plink/all_{config['name']}.bed"),
         fam=temp(f"{out_path}/plink/all_{config['name']}.fam"),
-        bim=temp(f"{out_path}/plink/all_{config['name']}.bim")
+        bim=temp(f"{out_path}/plink/all_{config['name']}.bim"),
+        prune_in =temp(f"{out_path}/plink/all_{config['name']}.prune.in"),
+        low_cov_bed=temp(f"{out_path}/plink/low-cov_{config['name']}.bed"),
+        low_cov_fam=temp(f"{out_path}/plink/low-cov_{config['name']}.fam"),
+        low_cov_bim=temp(f"{out_path}/plink/low-cov_{config['name']}.bim"),
+        high_cov_bed=temp(f"{out_path}/plink/high-cov_{config['name']}.bed"),
+        high_cov_fam=temp(f"{out_path}/plink/high-cov_{config['name']}.fam"),
+        high_cov_bim=temp(f"{out_path}/plink/high-cov_{config['name']}.bim")
     run:
         tmp_filelist = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'filelist.txt')
         with open(tmp_filelist, 'w') as f:
             for bed in input.plink_beds:
                 f.write(f"{bed.replace('.bed', '')}\n")
         plink_prefix_out = os.path.splitext(output["bed"])[0]
-        shell(f"plink --threads 2 --memory 20000 --merge-list {tmp_filelist} --make-bed --out {plink_prefix_out}")
+        high_cov_prefix_out = os.path.splitext(output["high_cov_bed"])[0]
+        low_cov_prefix_out = os.path.splitext(output["low_cov_bed"])[0]
+        shell(f"plink --threads 2 --memory 20000 --merge-list {tmp_filelist} --mac 3 --make-bed --out {plink_prefix_out}")
+        shell(f"plink --threads 4 --memory 20000 --bfile {plink_prefix_out} --indep-pairwise 100 10 0.2 --out {plink_prefix_out}")
+        shell(f"plink --threads 2 --memory 20000 --bfile {plink_prefix_out} --keep-fam {input.high_cov_samples} --make-bed --out {high_cov_prefix_out}")
+        shell(f"plink --threads 2 --memory 20000 --bfile {plink_prefix_out} --keep-fam {input.low_cov_samples} --make-bed --out {low_cov_prefix_out}")
 
 rule run_pca:
     input:
-        bed=f"{out_path}/plink/all_{config['name']}.bed",
-        fam=f"{out_path}/plink/all_{config['name']}.fam",
-        bim=f"{out_path}/plink/all_{config['name']}.bim",
+        bed=f"{out_path}/plink/high-cov_{config['name']}.bed",
+        fam=f"{out_path}/plink/high-cov_{config['name']}.fam",
+        bim=f"{out_path}/plink/high-cov_{config['name']}.bim",
+        prune_in = f"{out_path}/plink/all_{config['name']}.prune.in"
     output:
-        eigenval=f"{out_path}/pca/all_{config['name']}.eigenval"
+        eigenval=f"{out_path}/pca/high-cov_{config['name']}.eigenval",
+        acount=f"{out_path}/pca/high-cov_{config['name']}.acount"
     params:
         mac=5,
         hwe=0.0000001,
@@ -141,9 +165,26 @@ rule run_pca:
         input_root = os.path.splitext(input["bed"])[0]
         pruned_root = f"{input_root}_pruned"
         out_root = os.path.splitext(output["eigenval"])[0]
-        shell(f"plink --threads 2 --memory 10000 --bfile {input_root} --indep-pairwise 100 10 0.2 --out {out_root}")
-        shell(f"plink --threads 2 --memory 10000 --bfile {input_root} --extract {out_root}.prune.in --make-bed --out {pruned_root}")
-        shell(f"plink --memory 10000 --bfile {pruned_root} --mac {params.mac} --hwe {params.hwe} --pca {params.num_pcs} --out {out_root}")
+        shell(f"plink --threads 2 --memory 10000 --bfile {input_root} --extract {input.prune_in} --make-bed --out {pruned_root}")
+        shell(f"plink2 --threads 2 --memory 10000 --bfile {pruned_root} --mac {params.mac} --hwe {params.hwe} --pca allele-wts {params.num_pcs} vcols=chrom,ref,alt  --freq counts --out {out_root}")
+
+rule project_low_cov_pca:
+    input:
+        bed=f"{out_path}/plink/low-cov_{config['name']}.bed",
+        fam=f"{out_path}/plink/low-cov_{config['name']}.fam",
+        bim=f"{out_path}/plink/low-cov_{config['name']}.bim",
+        high_cov_pca = f"{out_path}/pca/high-cov_{config['name']}.eigenval",
+        prune_in = f"{out_path}/plink/all_{config['name']}.prune.in"
+    output:
+        pca = f"{out_path}/pca/low-cov_{config['name']}.sscore"
+    params:
+        num_pcs=30
+    run:
+        high_cov_freq = input.high_cov_pca.replace(".eigenval", ".acount")
+        egeinvec_allele = input.high_cov_pca.replace(".eigenval", ".eigenvec.allele")
+        in_root = input.bed.replace(".bed","")
+        out_root = output.pca.replace(".sscore", "")
+        shell(f"plink2 --threads 2 --memory 10000 --bfile {in_root} --read-freq {high_cov_freq} --score {egeinvec_allele} 2 5 header-read no-mean-imputation variance-standardize --score-col-nums 6-{6+params.num_pcs-1} --out {out_root}")
 
 rule plot_pca:
     input:
@@ -156,14 +197,11 @@ rule plot_pca:
 ## ADMIXTURE
 
 rule get_pruned_plink:
-    input: bed = f"{out_path}/plink/all_{config['name']}.bed"
-    output: f"{out_path}/admixture/all_{config['name']}.bed"
+    input: bed = f"{out_path}/plink/high-cov_{config['name']}.bed",
+        prune_in = f"{out_path}/plink/all_{config['name']}.prune.in"
+    output: f"{out_path}/admixture/high-cov_{config['name']}.bed"
     run:
-        input_root = os.path.splitext(input["bed"])[0]
-        pruned_root = f"{input_root}_pruned"
-        out_root = os.path.splitext(output[0])[0]
-        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --indep-pairwise 100 10 0.2 --out {input_root}")
-        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --extract {input_root}.prune.in --make-bed --out {pruned_root}")
+        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --extract {input.prune_in} --make-bed --out {pruned_root}")
         shell(f"plink --threads 4 --memory 20000 --bfile {pruned_root} --make-bed --out {out_root}")
 
 rule cross_validation_admixture:
