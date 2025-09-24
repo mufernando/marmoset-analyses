@@ -49,13 +49,14 @@ fst_out = [f"{out_path}/mergedpanel/fst/{sset}_{config['name']}.fst.summary" for
 # Define GARLIC output
 garlic_out = [f"{out_path}/mergedpanel/garlic/all_{config['name']}.roh.tsv"]
 
-zarr_out = [f"{out_path}/mergedpanel/zarr/{chrom}_{config['name']}.zarr" for chrom in autosomal_chroms[:10]]
+zarr_out = [f"{out_path}/mergedpanel/zarr/{chrom}_{config['name']}.zarr" for chrom in autosomal_chroms]
 kuhli_acc_mask = [f"{out_path}/mergedpanel/zarr/kuhli_callable_{config['name']}.zarr/{chrom}" for chrom in autosomal_chroms[:10]]
 
-out_allel = [f"{out_path}/mergedpanel/allel/{chrom}_{config['name']}.ipynb" for chrom in autosomal_chroms[:10]]
+out_allel = [f"{out_path}/mergedpanel/allel/{chrom}_{config['name']}.ipynb" for chrom in autosomal_chroms]
+out_bedgraph = [f"{out_path}/tracks/{chrom}_cluster0_pi.bedGraph" for chrom in autosomal_chroms]
 
 rule all:
-    input: merged_out, ibis_out, king_out, pca_out, pca_plots_out, garlic_out, ibis_ped_out, fst_out, zarr_out, kuhli_acc_mask, out_allel #haplonet_out, haplonet_pca_plot
+    input: merged_out, ibis_out, king_out, pca_out, pca_plots_out, garlic_out, ibis_ped_out, fst_out, zarr_out, kuhli_acc_mask, out_allel, out_bedgraph #haplonet_out, haplonet_pca_plot
 
 
 ## Indexing B/VCFs
@@ -378,10 +379,21 @@ rule run_allel_analyses:
     input:
         zarr = f"{out_path}/mergedpanel/zarr/{{chrom}}_{config['name']}.zarr", acc = f"{out_path}/refpanel/zarr/callable_mcc-838-fixed.zarr"
     output:
-        out_ipynb = f"{out_path}/mergedpanel/allel/{{chrom}}_{config['name']}.ipynb"
+        out_ipynb = f"{out_path}/mergedpanel/allel/{{chrom}}_{config['name']}.ipynb", out_windiv = f"{out_path}/mergedpanel/allel/{{chrom}}_cluster0_win-div.tsv", out_windxy = f"{out_path}/mergedpanel/allel/{{chrom}}_cluster0_win-dxy.tsv"
     run:
         shell(f"papermill scripts/diversity_stats_from_zarr.ipynb {output['out_ipynb']} -p zarr_path {input.zarr} -p chrom {wildcards.chrom}")
 
+rule make_bedgraphs:
+    input:
+        allel = f"{out_path}/mergedpanel/allel/{{chrom}}_{config['name']}.ipynb",
+        clr = f"output/sweepfinder/cluster-0_{{chrom}}_{config['name']}_results.bed", # this is coming from refpanel.smk
+        div = f"{out_path}/mergedpanel/allel/{{chrom}}_cluster0_win-div.tsv",
+        dxy = f"{out_path}/mergedpanel/allel/{{chrom}}_cluster0_win-dxy.tsv"
+    output:
+        bedgraph = f"{out_path}/tracks/{{chrom}}_cluster0_pi.bedGraph"
+    run:
+        temp_ipynb = tempfile.NamedTemporaryFile()
+        shell(f"papermill scripts/make_bedgraph_from_stats.ipynb {temp_ipynb.name} -p path_div {input.div} -p path_dxy {input.dxy} -p path_clr {input.clr} -p path_pi_out {output['bedgraph']}")
 
 ## GARLIC ROH
 
