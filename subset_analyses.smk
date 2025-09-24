@@ -17,7 +17,7 @@ path_metadata = f"{out_path}/meta/metadata.tsv"
 path_full_metadata = "data/meta/recoded_demo.tsv"
 
 fullmeta = pl.read_csv(path_full_metadata, separator="\t")
-add = pl.DataFrame({"id": ["NEX1-13", "NEX1-10", "NEX1-19", "Baguette", "Maisie"], "recoded_source": ["Cjacchus-PE", "Cpenicillata-DF", "Cjacchus-SP", "priT2T", "secT2T"]})
+add = pl.DataFrame({"id": ["NEX1-10", "NEX1-13", "NEX1-14", "NEX1-15", "NEX1-16", "NEX1-19", "NEX1-20", "Baguette", "Maisie"], "recoded_source": ["Cpenicillata-DF", "Cjacchus-NE", "Cjacchus-NE", "Cjacchus-NE", "Cjacchus-NE", "Cjacchus-SE", "Cjacchus-SE", "priT2T", "secT2T"]})
 add = add.with_columns(colony=pl.col("recoded_source"))
 meta = pl.concat([fullmeta, add], how="diagonal")
 if not os.path.exists(path_metadata):
@@ -91,15 +91,16 @@ rule renamed_samples_from_vcf:
         shell(f"bcftools query -l {input[0]} | sed 's/_/-/g' > {output[0]}")
 
 rule get_low_and_high_coverage_sets:
-    input: f"{out_path}/vcfs/renamed_samples_{config['name']}.tsv"
+    input: f"{out_path}/vcfs/renamed_samples_{config['name']}.tsv", "output/mosdepth/high_coverage_samples_mcc-838-fixed.txt"
     output:
         low_coverage_samples = f"{out_path}/vcfs/low-cov-samples_{config['name']}.tsv",
         high_coverage_samples = f"{out_path}/vcfs/high-cov-samples_{config['name']}.tsv"
     run:
         df = pl.read_csv(input[0], separator="\t", has_header=False)
+        high_cov_samples = pl.read_csv(input[1], separator="\t", has_header=False)["column_1"].to_list()
         df = df.with_columns(column_2 = pl.col("column_1"))
-        high_cov = df.filter(~pl.col("column_1").is_in(["NEX1-10", "NEX1-19"]))
-        low_cov = df.filter(pl.col("column_1").is_in(["NEX1-10", "NEX1-19"]))
+        high_cov = df.filter(pl.col("column_1").is_in(high_cov_samples))
+        low_cov = df.filter(~pl.col("column_1").is_in(high_cov_samples))
         high_cov.write_csv(output.high_coverage_samples, separator="\t", include_header=False)
         low_cov.write_csv(output.low_coverage_samples, separator="\t", include_header=False)
 
@@ -158,8 +159,8 @@ rule run_pca:
         eigenval=f"{out_path}/pca/high-cov_{config['name']}.eigenval",
         acount=f"{out_path}/pca/high-cov_{config['name']}.acount"
     params:
-        mac=5,
-        hwe=0.0000001,
+        mac=7,
+        hwe=0.00001,
         num_pcs=30
     run:
         input_root = os.path.splitext(input["bed"])[0]

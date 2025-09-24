@@ -1,3 +1,4 @@
-name: "mcc-refpanel-and-joanna"
-vcf_path: "/home/groups/ConradLab/primeseq/44/@files/sequenceOutputPipeline/SequenceOutput_2025-06-11_10-09-45/MCC_refPanel-plus-3BrazilMarms.gfiltered.filtered.selectVariants.vcf.gz"
-output_path: "output/mcc-refpanel-and-joanna"
+name: "mcc-refpanel-and-joanna2"
+#vcf_path: "/home/groups/ConradLab/primeseq/44/@files/sequenceOutputPipeline/SequenceOutput_2025-06-11_10-09-45/MCC_refPanel-plus-3BrazilMarms.gfiltered.filtered.selectVariants.vcf.gz"
+vcf_path: "/home/groups/ConradLab/primeseq/44/@files/sequenceOutputPipeline/SequenceOutput_2025-07-24_11-56-34/MCC-unrelateds_Brazil-LC-Jacchus.filtered.vcf.gz"
+output_path: "output/mcc-refpanel-and-joanna2"

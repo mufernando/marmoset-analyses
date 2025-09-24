@@ -1,6 +1,5 @@
 #!/usr/bin/awk -f
 
-# Usage: ./create_windows.awk -v chrom=chr1 -v chrom_size=248956422 -v window_size=25000 input.txt > output.bed
 
 BEGIN {
     OFS="\t"

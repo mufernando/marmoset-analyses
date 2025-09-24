@@ -437,14 +437,16 @@ rule merge_and_plot_cv:
             shell(f"grep -h CV {f} >> tmp_cv_filtered_{config['name']}.out")
         k,cv = read_admixture_cv(f"tmp_cv_filtered_{config['name']}.out")
         df = pl.DataFrame({"K": k, "CV": cv})
+        min_cv = df.min("CV") - 0.005
+        max_cv = df.max("CV") + 0.005
         chart = alt.Chart(df).mark_line(point=True).encode(
             x=alt.X('K:O', title='Number of Clusters (K)'),
-            y=alt.Y('CV:Q', title='Cross-Validation Error'),
+            y=alt.Y('CV:Q', title='Cross-Validation Error', scale=alt.Scale(domain=[min_cv, max_cv])),
             tooltip=['K', 'CV']
         )
         # Save the plot
         df.write_csv(output.tsv)
-        chart.save(output.pdf)
+        chart.properties(width=600, height=400).save(output.pdf)
 
 ## SMC stuff
 

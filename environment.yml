@@ -19,6 +19,7 @@ dependencies:
   - gatk4
   - picard
   - vcfanno
+  - pygenometracks
   - chunked-scatter
   - newick_utils
   - jq
