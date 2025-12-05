@@ -65,6 +65,7 @@ het_acc_out = [f"{out_path}/refpanel/het/computed_het_coverage.done"]
 sweepfinder_out = [f"{out_path}/sweepfinder/cluster-{cluster}_{chrom}_{config['name']}_results.txt" for cluster in [0,1,2] for chrom in autosomal_chroms]
 sweepfinder_out_top1 = [f"{out_path}/sweepfinder/cluster-{cluster}_{config['name']}_outliers-{cutoff}.bed" for cluster in [0,1,2] for cutoff in [50, 10, 5, 1]]
 sweepfinder_out_top1_annotated = [f"{out_path}/sweepfinder/cluster-{cluster}_{config['name']}_outliers-{cutoff}.annotated.bed" for cluster in [0,1,2] for cutoff in [50, 10, 5, 1]]
+sweep_plots = [f"{out_path}/sweepfinder/haplotypes_plots/cluster-{cluster}_{config['name']}_outliers-{cutoff}/finished.touch" for cluster in [0] for cutoff in [50, 10, 5, 1]]
 
 out_dadi_plot = [f"{out_path}/refpanel/dadi/all_{config['name']}_subset_{pair[0]}--{pair[1]}.no_mig.InferDM.pdf" for pair in itertools.combinations(["CIEA","NEPRC","WNPRC","WNPRC-A"],2)]
 
@@ -78,7 +79,7 @@ rule all:
     input: 
         ibis_out, unrelated_out, snps_in_ref_panel, pca_out, pca_plots_out, haplonet_out, 
         haplonet_pca_plot, eagle_out, ibis_ped_out, gone_out, smc_out, zarr_out, zarr_acc_out, 
-        het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_ld, out_fst, out_sift, #, pyrho_out
+        het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_fst, out_sift, sweep_plots, #, pyrho_out
 
 ## Splitting and adjusting the original VCF file
 
@@ -677,6 +678,31 @@ rule extract_outlier_windows:
         df = pl.read_csv(input[0], separator="\t", has_header=False, new_columns=["chrom", "start", "end", "LR", "alpha"])
         cutoff = df["LR"].quantile(cutoff)
         df.filter(pl.col("LR") > cutoff).select(["chrom", "start", "end", "LR"]).write_csv(output[0], separator="\t", include_header=False)
+
+rule merge_outlier_windows:
+    input: f"{out_path}/sweepfinder/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}.bed"
+    output: f"{out_path}/sweepfinder/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}.merged.bed"
+    run:
+        shell("bedtools merge -i {input} > {output}")
+
+rule plot_outlier_windows_haplotypes:
+    input: f"{out_path}/sweepfinder/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}.merged.bed"
+    output: f"{out_path}/sweepfinder/haplotypes_plots/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}/finished.touch"
+    run:
+        with open(input[0], "r") as bed_file:
+            for line in bed_file:
+                fields = line.strip().split("\t")
+                chrom = fields[0]
+                start = int(fields[1])
+                end = int(fields[2])
+                region = f"{chrom}:{start}-{end}"
+                path_vcf = f"output/eagle/{chrom}_{config['name']}_highcov-notchimeric.phased.vcf.gz"
+                path_good_samples = f"output/refpanel/smc/cluster-{wildcards.cluster}_samples_{config['name']}.txt"
+                out_path = output[0].replace("finished.touch", f"{region}.pdf")
+                out_ipynb = output[0].replace("finished.touch", f"{region}.ipynb")
+                shell(f"papermill scripts/plot_haplotypes.ipynb {out_ipynb} -p region {region} -p path_vcf {path_vcf} -p path_good_samples {path_good_samples} -p out_path {out_path}")
+        shell(f"touch {output}")
+
 
 rule subset_gtf:
     input: "data/ref/caljac4.ncbiRefSeq.gtf"
