@@ -1,0 +1,28 @@
+rowid	name	description	readset	readset_subjectid	readset_sampletype	library_id	category	analysis_id	analysissets	runid	runid_jobid	filesets	workbook	dataid	dataid_datafileurl	dataid_fileexists	dataid_filesize
+583573	MCC_PD_0282.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104526	PD_0282	NA	196	gVCF File	194511	NA	461111	499113	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9380292	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-30/ERR10943578_1/Alignment/MCC_PD_0282.g.vcf.gz	TRUE	2 GB
+583448	MCC_PD_0162.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104527	PD_0162	NA	196	gVCF File	194440	NA	461031	499103	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9379245	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-29/ERR10942626_1/Alignment/MCC_PD_0162.g.vcf.gz	TRUE	2 GB
+583431	MCC_PDD_0287.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104532	PD_0287	NA	196	gVCF File	194424	NA	461015	499116	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9379153	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-24/ERR10943614_1/Alignment/MCC_PDD_0287.g.vcf.gz	TRUE	2 GB
+583395	MCC_PD_0010.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104530	PD_0010	NA	196	gVCF File	194390	NA	460981	499109	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9379040	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-26/ERR10941494_1/Alignment/MCC_PD_0010.g.vcf.gz	TRUE	2 GB
+583328	MCC_PD_0002.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104531	PD_0002	NA	196	gVCF File	194325	NA	460914	499107	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9378893	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-25/ERR10941433_1/Alignment/MCC_PD_0002.g.vcf.gz	TRUE	2 GB
+583237	MCC_PDD_0309.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104525	PD_0309	NA	196	gVCF File	194249	NA	460833	499114	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9378427	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-31/ERR10972300_1/Alignment/MCC_PDD_0309.g.vcf.gz	TRUE	2 GB
+583228	MCC_PD_0117.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104528	PD_0117	NA	196	gVCF File	194243	NA	460812	499106	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9378104	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-28/ERR10942298_1/Alignment/MCC_PD_0117.g.vcf.gz	TRUE	2 GB
+583226	MCC_PDD_0283.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104529	PD_0283	NA	196	gVCF File	194242	NA	460811	499111	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9378060	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-27/ERR10943582_1/Alignment/MCC_PDD_0283.g.vcf.gz	TRUE	2 GB
+583224	MCC_PDD_0281.g.vcf.gz	"GATK Version: The Genome Analysis Toolkit (GATK) v4.6.0.0
+HTSJDK Version: 4.1.1
+Picard Version: 3.2.0"	104524	PD_0281	NA	196	gVCF File	194241	NA	460807	499105	MCC WGS	A6572650-09CF-103D-AE9A-F8F3FC8665AA	9377977	file:///home/groups/ConradLab/primeseq/28/@files/sequenceAnalysisPipeline/SequenceAnalysis_2024-07-04_00-20-32/ERR10943570_1/Alignment/MCC_PDD_0281.g.vcf.gz	TRUE	2 GB

@@ -1,0 +1,27 @@
+sample_id	spp_id	sex	origin	full_location	spp_loc	seq_id	sample_id2	spp_abbr	merged_correct
+BJT006	Callithrix aurita	F	Wild 	"Guiricema, MG"	A	NEX1-24	BJT006	A	TRUE
+BJT065	Callithrix aurita	F	Wild	"Guiricema, MG"	A	NEX1-25	BJT065	A	TRUE
+BJT083	Callithrix aurita	F	Captive	"Guarulhos Municipal Zoo, Guarulhos, SP"	A	NEX1-26	BJT083	A	TRUE
+BJT107	Callithrix aurita	F	Wild	"Natividade, RJ"	A	NEX3-8	BJT107	A	TRUE
+BJT109	Callithrix aurita	M	Wild	"Natividade, RJ"	A	NEX3-7	BJT109	A	TRUE
+BJT114	Callithrix aurita	M	Captive	"Centro de Primatologia do Rio de Janeiro, Guapimirim, RJ"	A	NEX3-22	BJT114	A	TRUE
+BJT102	Callithrix geoffroyi	M	Captive	"Centro de Primatologia do Rio de Janeiro, Guapimirim, RJ"	G	NEX1-12	BJT102	G	TRUE
+BJT143	Callithrix geoffroyi	M	Wild	"Berilo, MG"	G	NEX1-11	BJT143	G	TRUE
+BJT169	Callithrix geoffroyi	F	Wild	"Serra, ES"	G	NEX2-4	BJT169	G	TRUE
+BJT170	Callithrix geoffroyi	M	Wild	"Serra, ES"	G	NEX2-22	BJT170	G	TRUE
+BJT171	Callithrix geoffroyi	M	Wild	"Serra, ES"	G	NEX2-23	BJT171	G	TRUE
+BJT086	Callithrix jacchus	F	Captive	"Guarulhos Municipal Zoo, Guarulhos, SP"	J_SE	NEX1-19	BJT086	J	TRUE
+BJT087	Callithrix jacchus	F	Captive	"Guarulhos Municipal Zoo, Guarulhos, SP"	J_SE	NEX1-20	BJT087	J	TRUE
+BJT100	Callithrix jacchus	F	Captive	"Centro de Primatologia do Rio de Janeiro, Guapimirim, RJ"	J_SE	NEX1-17	BJT100	J	TRUE
+BJT157	Callithrix jacchus	F	Captive	"CEMAFAUNA, Petrolina, PE"	J_NE	NEX1-13	BJT157	J	TRUE
+BJT165	Callithrix jacchus	NA	Captive	"CEMAFAUNA, Petrolina, PE"	J_NE	NEX1-14	BJT165	J	TRUE
+BJT166	Callithrix jacchus	F	Captive	"CEMAFAUNA, Petrolina, PE"	J_NE	NEX1-15	BJT166	J	TRUE
+BJT167	Callithrix jacchus	M	Captive	"CEMAFAUNA, Petrolina, PE"	J_NE	NEX1-16	BJT167	J	TRUE
+BJT008	Callithrix penicillata	F	Wild	"Belo Horizonte, MG"	P_MW	NEX1-1	BJT008	P	TRUE
+BJT010	Callithrix penicillata	F	Wild	"Belo Horizonte, MG"	P_MW	NEX1-4	BJT010	P	TRUE
+BJT040	Callithrix penicillata	M	Wild	"Lavras, MG"	P_MW	NEX1-2	BJT040	P	TRUE
+BJT041	Callithrix penicillata	M	Wild	"Lavras, MG"	P_MW	NEX3-9	BJT041	P	TRUE
+BJT159	Callithrix penicillata	F	Captive	"CEMAFAUNA, Petrolina, PE"	P_NE	NEX1-7	BJT159	P	TRUE
+BJT160	Callithrix penicillata	M	Captive	"CEMAFAUNA, Petrolina, PE"	P_NE	NEX1-8	BJT160	P	TRUE
+cpe025	Callithrix penicillata	NA	Wild	"Brasilia, DF"	P_MW	NEX1-9	cpe025	P	TRUE
+cpe030	Callithrix penicillata	NA	Wild	"Brasilia, DF"	P_MW	NEX1-10	cpe030	P	TRUE

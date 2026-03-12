@@ -52,7 +52,7 @@ admixture_out = [f"{out_path}/refpanel/admixture/CV_all_{config['name']}.pdf"]
 
 smc_out = [f"{out_path}/refpanel/smc/cluster-{cluster}_{config['name']}/model.final.pdf" for cluster in [0,1,2]] + [f"{out_path}/refpanel/smc/cluster-{cluster}_dsamples_{config['name']}/model.final.pdf" for cluster in [0,1,2]]
 
-pyrho_out = [f"{out_path}/refpanel/pyrho/{chrom}_smc-cluster-0_{config['name']}_optimized.txt" for chrom in autosomal_chroms]
+pyrho_out = [f"{out_path}/refpanel/pyrho/cluster-{cluster}_{config['name']}_{chrom}_optimized.txt" for cluster in [0,] for chrom in autosomal_chroms]
 
 gone_out = [f"{out_path}/refpanel/gone/Output_Ne_all_{config['name']}"]
 
@@ -65,7 +65,7 @@ het_acc_out = [f"{out_path}/refpanel/het/computed_het_coverage.done"]
 sweepfinder_out = [f"{out_path}/sweepfinder/cluster-{cluster}_{chrom}_{config['name']}_results.txt" for cluster in [0,1,2] for chrom in autosomal_chroms]
 sweepfinder_out_top1 = [f"{out_path}/sweepfinder/cluster-{cluster}_{config['name']}_outliers-{cutoff}.bed" for cluster in [0,1,2] for cutoff in [50, 10, 5, 1]]
 sweepfinder_out_top1_annotated = [f"{out_path}/sweepfinder/cluster-{cluster}_{config['name']}_outliers-{cutoff}.annotated.bed" for cluster in [0,1,2] for cutoff in [50, 10, 5, 1]]
-sweep_plots = [f"{out_path}/sweepfinder/haplotypes_plots/cluster-{cluster}_{config['name']}_outliers-{cutoff}/finished.touch" for cluster in [0] for cutoff in [50, 10, 5, 1]]
+sweep_plots = [f"{out_path}/sweepfinder/haplotypes_plots/cluster-{cluster}_{config['name']}_outliers-{cutoff}_bias-{bias}/finished.touch" for cluster in [0,1,2] for cutoff in [5, 1] for bias in [0,10_000_000]]
 
 out_dadi_plot = [f"{out_path}/refpanel/dadi/all_{config['name']}_subset_{pair[0]}--{pair[1]}.no_mig.InferDM.pdf" for pair in itertools.combinations(["CIEA","NEPRC","WNPRC","WNPRC-A"],2)]
 
@@ -79,7 +79,7 @@ rule all:
     input: 
         ibis_out, unrelated_out, snps_in_ref_panel, pca_out, pca_plots_out, haplonet_out, 
         haplonet_pca_plot, eagle_out, ibis_ped_out, gone_out, smc_out, zarr_out, zarr_acc_out, 
-        het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_fst, out_sift, sweep_plots, #, pyrho_out
+        het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_fst, out_sift, sweep_plots, pyrho_out
 
 ## Splitting and adjusting the original VCF file
 
@@ -687,8 +687,13 @@ rule merge_outlier_windows:
 
 rule plot_outlier_windows_haplotypes:
     input: f"{out_path}/sweepfinder/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}.merged.bed"
-    output: f"{out_path}/sweepfinder/haplotypes_plots/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}/finished.touch"
+    output: f"{out_path}/sweepfinder/haplotypes_plots/cluster-{{cluster}}_{config['name']}_outliers-{{cutoff}}_bias-{{bias}}/finished.touch"
     run:
+        path_samples_to_use = output[0].replace("finished.touch", "samples_to_use.txt")
+        path_good_samples = f"output/refpanel/smc/cluster-{wildcards.cluster}_samples_{config['name']}.txt"
+        good_samples_df = pl.read_csv(path_good_samples, separator="\t", has_header=False, new_columns=["id"])
+        n_down_sample = 12 if wildcards.cluster == "0" else 8
+        good_samples = good_samples_df.write_csv(path_samples_to_use, separator="\t", include_header=False)#.sample(n=n_down_sample,seed=42)
         with open(input[0], "r") as bed_file:
             for line in bed_file:
                 fields = line.strip().split("\t")
@@ -696,11 +701,11 @@ rule plot_outlier_windows_haplotypes:
                 start = int(fields[1])
                 end = int(fields[2])
                 region = f"{chrom}:{start}-{end}"
+                #path_vcf =f"output/vcfs/{chrom}_{config['name']}.unfiltered.vcf.gz" 
                 path_vcf = f"output/eagle/{chrom}_{config['name']}_highcov-notchimeric.phased.vcf.gz"
-                path_good_samples = f"output/refpanel/smc/cluster-{wildcards.cluster}_samples_{config['name']}.txt"
                 out_path = output[0].replace("finished.touch", f"{region}.pdf")
                 out_ipynb = output[0].replace("finished.touch", f"{region}.ipynb")
-                shell(f"papermill scripts/plot_haplotypes.ipynb {out_ipynb} -p region {region} -p path_vcf {path_vcf} -p path_good_samples {path_good_samples} -p out_path {out_path}")
+                shell(f"papermill scripts/plot_haplotypes.ipynb {out_ipynb} -p region {region} -p path_vcf {path_vcf} -p path_good_samples {path_samples_to_use} -p out_path {out_path} -p bias {wildcards.bias} || true")
         shell(f"touch {output}")
 
 
@@ -757,41 +762,39 @@ rule gone_run:
 ## PYRHO
 
 rule pyrho_make_table:
-    input: f"{out_path}/refpanel/smc/unrelated_{config['name']}/model.final.json", get_sset_fname
-    output: f"{out_path}/refpanel/pyrho/{{sset}}_{config['name']}_lookup-table.txt"
+    input: json_smc=f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}/model.final.json", samples=f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt"
+    output: f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_lookup-table.txt"
     params: mu=5e-9
     resources: threads=24
     run:
-        path_set = input[1]
-        set_df = pl.read_csv(path_set, separator="\t", has_header=False)
+        set_df = pl.read_csv(input.samples, separator="\t", has_header=False)
         n = 2*set_df.height #haploid N
         N = int(n*1.3)
-        smcpp_file = input[0].replace(".json", ".csv")
+        smcpp_file = input.json_smc.replace(".json", ".csv")
         shell(f"pyrho make_table --samplesize {n} --approx --moran_pop_size {N} --numthreads {resources.threads} --mu {params.mu} --outfile {output} --smcpp_file {smcpp_file}")
 
 rule pyrho_hyperparam:
-    input: f"{out_path}/refpanel/pyrho/{{sset}}_{config['name']}_lookup-table.txt", f"{out_path}/refpanel/smc/unrelated_{config['name']}/model.final.json"
-    output: f"{out_path}/refpanel/pyrho/{{sset}}_{config['name']}_hyperparam.txt"
+    input: lookup=f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_lookup-table.txt", json_smc=f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}/model.final.json", samples=f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt"
+    output: f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_hyperparam.txt"
     params: mu=5e-9
     resources: threads=6
     run:
-        path_set = find_sset_samples(wildcards)
-        set_df = pl.read_csv(path_set, separator="\t", has_header=False)
+        set_df = pl.read_csv(input.samples, separator="\t", has_header=False)
         n = 2*set_df.height
         N = int(n*1.3)
-        smcpp_file = input[1].replace(".json", ".csv")
-        shell(f"pyrho hyperparam --samplesize {n} --tablefile {input[0]} --mu {params.mu} --ploidy 2 --smcpp_file {smcpp_file} --outfile {output}")
+        smcpp_file = input.json_smc.replace(".json", ".csv")
+        shell(f"pyrho hyperparam --samplesize {n} --tablefile {input.lookup} --mu {params.mu} --ploidy 2 --smcpp_file {smcpp_file} --outfile {output}")
 
 rule pyrho_bcf:
-    input: f"{out_path}/refpanel/bcfs/{{chrom}}_{config['name']}_highcov-notchimeric.phased.unrelated.bcf", get_sset_fname
-    output: temp(f"{out_path}/refpanel/pyrho/{{sset}}_{{chrom}}_{config['name']}.bcf")
+    input: vcf = f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz", samples = f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt"
+    output: temp(f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_{{chrom}}.bcf")
     run:
-        shell("bcftools view -S {input[1]} {input[0]} -Ob -o {output}")
+        shell("bcftools view -S {input.samples} {input.vcf} -Ob -o {output}")
         shell("tabix {output}")
 
 rule pyrho_optimize:
-    input: bcf = f"{out_path}/refpanel/pyrho/{{sset}}_{{chrom}}_{config['name']}.bcf", lookup=f"{out_path}/refpanel/pyrho/{{sset}}_{config['name']}_lookup-table.txt"
-    output: f"{out_path}/refpanel/pyrho/{{chrom}}_{{sset}}_{config['name']}_optimized.txt"
+    input: bcf = f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_{{chrom}}.bcf", lookup=f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_lookup-table.txt"
+    output: f"{out_path}/refpanel/pyrho/cluster-{{cluster}}_{config['name']}_{{chrom}}_optimized.txt"
     resources: threads=6
     run:
         #hyper = pl.read_csv(input.hyperparam, separator="\t", has_header=True)

@@ -73,3 +73,5 @@ dependencies:
       - tables
       - git+https://github.com/popgenmethods/pyrho
       - taffy
+      - pong
+      - fastmixture
