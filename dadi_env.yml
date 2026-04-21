@@ -1,0 +1,22 @@
+name: dadi-cli-cpu
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.9
+  - polars
+  - snakemake
+  - gcc
+  - gfortran
+  - gxx=11.3
+  - demes
+  - dill
+  - matplotlib
+  - ndcctools
+  - nlopt
+  - numpy
+  - pip
+  - scipy
+  - cyvcf2
+  - pip:
+      - dadi==2.3.3

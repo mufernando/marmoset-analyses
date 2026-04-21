@@ -54,13 +54,14 @@ all_bcrams = all_bcrams.with_columns(downsample_fraction=np.array(downsample_fra
 #print(all_bcrams.head())
 
 chroms = ["chr1","chr2","chr3","chr4","chr5","chr6","chr7","chr8","chr9","chr10"]
-ssets = ["all", "noA"]
+ssets = ["all", "noA", "all_jac_sup", "NE_jac_sup", "joined_JP"]
+Ks_per_sset = [[3,4,5,6], [3,4,5,6], [6], [4,5,6], [4,5,6]]
 
 out_genolikes = [f"{out_path}{chrom}_genolike.beagle.gz" for chrom in chroms]
 
 out_bed = [f"{out_path}plink/{chrom}.bed" for chrom in chroms] + [f"{out_path}plink/joined/{sset}.bed" for sset in ssets]
 
-out_fmix = [f"{out_path}fastmixture/{sset}.K{K}.s{s}.Q" for K in [3,4,5,6] for s in range(1, 11) for sset in ssets]
+out_fmix = [f"{out_path}fastmixture/{sset}.K{K}.s{s}.Q" for sset, Ks in zip(ssets, Ks_per_sset) for K in Ks for s in range(1, 11)]
 
 out_fmix_pong = [f"{out_path}fastmixture/pong_outputs_{sset}" for sset in ssets]
 
@@ -76,7 +77,7 @@ out_2dsfs = [f"{out_path}sfs/{chrom}_pop1-{pair[0]}_pop2-{pair[1]}.2dsfs.ml" for
 out_fst = [f"{out_path}fst/{chrom}_pop1-{pair[0]}_pop2-{pair[1]}.fst.idx" for chrom in ["chr1"] for pair in itertools.combinations(pops, 2)]
 
 rule all:
-    input: out_fmix, out_fmix_pong, #out_pca, out_admix, out_pong, out_saf, out_2dsfs, out_fst
+    input: out_genolikes, out_fmix, out_fmix_pong, out_pca, out_admix, out_pong, out_saf, out_2dsfs, out_fst
 
 def get_bam_path(sample):
     return all_bcrams.filter(pl.col("sample_id")==sample)["bcram_path"][0]
@@ -124,14 +125,14 @@ rule get_pruned_sites_list:
 rule compute_genoLikes:
     input: bam_list = f"{out_path}bam/bam_list.txt", sites = f"{out_path}pruned_sites.txt"
     output: f"{out_path}{{chrom}}_genolike.beagle.gz"
-    resources: threads=8
+    resources: threads=4
     run:
         out_root = output[0].replace(".beagle.gz", "")
         tmp_chr_path = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'temp_{wildcards.chrom}.txt')
         #tmp_chr = os.path.join(os.path.dirname(output[0]), "tmp_chr.txt")
         #shell(f"cut -f1 {input.sites} | sort | uniq > {tmp_chr}")
         shell(f"echo {wildcards.chrom} > {tmp_chr_path}")
-        shell(f"angsd -b {input.bam_list} -ref data/ref/calJac4.fa -out {out_root} -doGlf 2 -GL 2 -doMajorMinor 1 -doGeno -4 -doPlink 2 -doPost 1 -postCutoff 0.99 -minMapQ 30 -minQ 15 -doMaf 1 -minMaf 0.01 -uniqueOnly -remove_bads 1 -only_proper_pairs 1 -minInd 60 -skipTriallelic 1 -nThreads {resources.threads} -rf {tmp_chr_path}")
+        shell(f"angsd -b {input.bam_list} -ref data/ref/calJac4.fa -out {out_root} -doGlf 2 -GL 2 -doMajorMinor 1 -doGeno -4 -doPlink 2 -doPost 1 -postCutoff 0.95 -minMapQ 30 -minQ 20 -doMaf 1 -minMaf 0.02 -uniqueOnly -remove_bads 1 -only_proper_pairs 1 -minInd 60 -skipTriallelic 1 -nThreads {resources.threads} -rf {tmp_chr_path}")
 
 rule tped_to_bed:
     input: f"{out_path}{{chrom}}_genolike.beagle.gz"
@@ -153,11 +154,11 @@ rule concat_chrom_plink:
             for bed in input.plink_beds:
                 f.write(f"{bed.replace('.bed', '')}\n")
         plink_prefix_out = os.path.splitext(output["bed"])[0]
-        shell(f"plink --merge-list {tmp_filelist} --make-bed --keep-fam {input.keep_file} --maf 0.02 --out {plink_prefix_out}")
+        shell(f"plink --memory 12000 --merge-list {tmp_filelist} --make-bed --keep-fam {input.keep_file} --maf 0.025 --out {plink_prefix_out}")
 
 rule pop_map:
     input: f"{out_path}bam/bam_list.txt"
-    output: f"{out_path}pop_map_{{sset}}.txt", f"{out_path}keep-ids_{{sset}}.txt", f"{out_path}bams_{{sset}}.txt"
+    output: f"{out_path}pop_map_{{sset}}.txt", f"{out_path}keep-ids_{{sset}}.txt", f"{out_path}bams_{{sset}}.txt", f"{out_path}ind2pop_{{sset}}.txt"
     run:
         bams = pl.read_csv(input[0], separator=" ", has_header=False, new_columns=["bam_path"])
         bams=bams.with_columns(sample_id=pl.col("bam_path").str.replace(r".+bam\/(.+)\.cram", "${1}"))
@@ -171,26 +172,39 @@ rule pop_map:
         bams = bams.join(meta, on="sample_id", how="left").with_columns(rn=pl.int_range(start=1, end=bams.height+1, dtype=pl.UInt32).alias("index"))
         if wildcards.sset == "all":
             outgroups = ["A","G","P_MW"]
-        else:
+        elif wildcards.sset == "noA":
             outgroups = ["G","P_MW"]
             bams = bams.filter(pl.col("recoded_source")!="A")
+        elif wildcards.sset == "all_jac_sup":
+            outgroups = ["A","G","P_MW","P_NE","J_NE", "J_SE"]
+        elif wildcards.sset == "NE_jac_sup":
+            outgroups = ["A","G","P_MW","J_NE"]
+        elif wildcards.sset == "joined_JP":
+            outgroups = ["G","P","J"]
+            bams = bams.filter(pl.col("recoded_source")!="A")
+            bams = bams.with_columns(recoded_source=pl.when(pl.col("recoded_source").is_in(["P_MW", "P_NE"])).then(pl.lit("P")).when(pl.col("recoded_source").is_in(["J_SE", "J_NE"])).then(pl.lit("J")).otherwise(pl.col("recoded_source")))
+        else:
+            raise ValueError(f"Unknown sset: {wildcards.sset}")
         bams.select("rn").write_csv(output[1], separator="\t", include_header=False)
         bams.select("bam_path").write_csv(output[2], separator="\t", include_header=False)
         pop_to_numeric = {pop: i+1 for i, pop in enumerate(outgroups)}
         pop_to_numeric["Other"] = 0
         bams.with_columns(pop_label = pl.when(pl.col("recoded_source").is_in(outgroups)).then(pl.col("recoded_source")).otherwise(pl.lit("Other"))).with_columns(pl.col("pop_label").replace(pop_to_numeric).alias("pop_numeric").cast(pl.Int32)).select("pop_numeric").write_csv(output[0], separator="\t", include_header=False)
+        bams.select("recoded_source").write_csv(output[3], separator="\t", include_header=False)
 
 rule fastmixture:
     input: bed = f"{out_path}plink/joined/{{sset}}.bed", pop_map = f"{out_path}pop_map_{{sset}}.txt"
     output: f"{out_path}fastmixture/{{sset}}.K{{K}}.s{{it}}.Q"
-    resources: threads=8
+    resources: threads=2
     run:
         input_root = input.bed.replace(".bed", "")
         out_root = f"{out_path}fastmixture/{wildcards.sset}"
         shell(f"fastmixture --bfile {input_root} --K {wildcards.K} --threads {resources.threads} --seed {wildcards.it} --out {out_root} --supervised {input.pop_map}")
 
 rule plot_fastmixture:
-    input: Q_files = [f"{out_path}fastmixture/{{sset}}.K{K}.s{s}.Q" for K in [3,4,5,6] for s in range(1, 11)], bam_list = f"{out_path}bams_{{sset}}.txt"
+    input: Q_files = lambda wildcards: [f"{out_path}fastmixture/{wildcards.sset}.K{K}.s{s}.Q" for K in Ks_per_sset[ssets.index(wildcards.sset)] for s in range(1, 11)],
+        bam_list = f"{out_path}bams_{{sset}}.txt",
+        ind2pop = f"{out_path}ind2pop_{{sset}}.txt" 
     output: directory(f"{out_path}fastmixture/pong_outputs_{{sset}}")
     run:
         root_path = os.path.dirname(output[0])
@@ -211,13 +225,16 @@ rule plot_fastmixture:
         random_string = str(uuid.uuid4().hex)
         popfile_path = f"{root_path}/ind2pop_{random_string}.txt"
         df.select("recoded_source").write_csv(popfile_path, separator="\t", include_header=False)
-        
+        shell(f"cp {input.ind2pop} {popfile_path}")
         # pop order
         #pop_order = ["A","G","P_MW","P_NE","J_SE","J_NE","CIEA","Utah","NIH","NINDS","JHU","UNO","WNPRC","WNPRC-A","WWP","UTAustin","CompanyA","CompanyB","SNPRC","NEPRC"]
-        if wildcards.sset == "all":
-            pop_order = ["A","G","P_MW","P_NE","J_SE","NEPRC","JHU","WNPRC","WNPRC-A","SNPRC","CompanyB","NINDS","UTAustin","CompanyA","UNO","NIH","WWP","Utah","CIEA","J_NE"]
+        if (wildcards.sset == "noA"):
+           pop_order = ["G","P_MW","P_NE","J_SE","NEPRC","JHU","WNPRC","WNPRC-A","SNPRC","CompanyB","NINDS","UTAustin","CompanyA","UNO","NIH","WWP","Utah","CIEA","J_NE"]
+        elif wildcards.sset == "joined_JP":
+            pop_order = ["G","P","J","NEPRC","JHU","WNPRC","WNPRC-A","SNPRC","CompanyB","NINDS","UTAustin","CompanyA","UNO","NIH","WWP","Utah","CIEA"]
         else:
-            pop_order = ["G","P_MW","P_NE","J_SE","NEPRC","JHU","WNPRC","WNPRC-A","SNPRC","CompanyB","NINDS","UTAustin","CompanyA","UNO","NIH","WWP","Utah","CIEA","J_NE"]
+            
+             pop_order = ["A","G","P_MW","P_NE","J_SE","NEPRC","JHU","WNPRC","WNPRC-A","SNPRC","CompanyB","NINDS","UTAustin","CompanyA","UNO","NIH","WWP","Utah","CIEA","J_NE"]
         order_file =f"{root_path}/poporder_{random_string}.txt" 
         with open(order_file, "w") as f:
             for pop in pop_order:
@@ -301,11 +318,11 @@ rule join_genoLikes:
 rule run_ngsadmix:
     input: genolike = f"{out_path}genolike.beagle.gz"
     output: f"{out_path}admix/q_matrix_K-{{K}}_iter-{{it}}.qopt"
-    resources: threads=4
+    resources: threads=2
     params: min_maf = 0.025
     run:
         out_root = output[0].replace(".qopt", "")
-        shell(f"NGSadmix -likes {input.genolike} -K {wildcards.K} -P {resources.threads} -minMaf {params.min_maf} -o {out_root}")
+        shell(f"NGSadmix -likes {input.genolike} -K {wildcards.K} -P {resources.threads} -s {wildcards.it} -minMaf {params.min_maf} -o {out_root}")
 
 
 rule plot_admixture:
@@ -360,7 +377,7 @@ rule plot_admixture:
 rule run_pca_angsd:
     input: genolike = f"{out_path}genolike.beagle.gz"
     output: f"{out_path}pca/output.cov"
-    resources: threads=8
+    resources: threads=2
     run:
         out_root = output[0].replace(".cov", "")
         shell(f"pcangsd -b {input.genolike} -o {out_root} -t {resources.threads} --maf 0.05 --eig 30")
