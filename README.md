@@ -4,7 +4,7 @@
 Computational Biologist — Division of Genetics, Oregon National Primate Research Center, Oregon Health & Science University
 [rodrigmu@ohsu.edu](mailto:rodrigmu@ohsu.edu) · [m-rodrigues.me](https://m-rodrigues.me)
 
-Population genomic analyses of ~800 captive common marmosets (*Callithrix jacchus*) from the Marmoset Coordinating Center (MCC) at OHSU.
+Population genomic analyses of ~800 captive common marmosets (*Callithrix jacchus*) done as part of the Marmoset Coordinating Center (MCC) at OHSU.
 The pipeline covers variant calling QC, population structure, demographic history, recombination, functional annotation, de novo mutation rates, and imputation of low-coverage samples.
 
 All workflows are implemented in [Snakemake](https://snakemake.readthedocs.io/) and should be run in the order described below.
