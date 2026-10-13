@@ -2,7 +2,6 @@
 #
 # Thom Nelson's adaptation of Tomaz Berisa's script to convert plink clustered allele frequencies to treemix format
 #   (https://bitbucket.org/nygcresearch/treemix/downloads/)
-# Optimized using Polars for improved performance
 #
 
 import sys

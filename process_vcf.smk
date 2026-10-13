@@ -17,8 +17,7 @@ vcf_outs = [f"{outpath}/{input_vcf_prefix}.hardFiltered.filteredAB.genotypeMaske
 persample_counts_out = [f"{outpath}/persample-counts_{input_vcf_prefix}.hardFiltered.filteredAB.genotypeMasked.siteFiltered.subsetSamples.tsv" ]
 vaf_out = [f"{outpath}/vaf_metrics.tsv"]
 
-# Add this to your config variables at the top
-chunks_per_chrom = 4  # Adjust this number as needed
+chunks_per_chrom = 4
 
 rule all:
     input: quantile_out, samples_to_exclude_out, fasta_dict_out, vcf_outs, vaf_out, persample_counts_out

@@ -9,26 +9,58 @@ def swap_alleles(record):
     # Swap REF and ALT
     record.REF, record.ALT = record.ALT[0], [record.REF] # Assumes biallelic
     
-    # Swap genotypes
+    # Swap genotypes, keeping each call in its original haplotype order and phase: the input
+    # is phased, so sorting the alleles (and dropping the phase flag) would discard that.
     genotypes = record.genotypes
     for i in range(len(genotypes)):
         if genotypes[i][0] != -1 and genotypes[i][1] != -1:  # Check if genotype is not missing
-            genotypes[i] = sorted([1 - genotypes[i][0], 1 - genotypes[i][1]]) + [False] # False is the phasing indicator
+            genotypes[i] = [1 - genotypes[i][0], 1 - genotypes[i][1], genotypes[i][2]] # third element is the phasing indicator
     record.genotypes = genotypes
+
+    # AC counted the old ALT allele, which is now REF
+    ac = record.INFO.get("AC", None)
+    an = record.INFO.get("AN", None)
+    if ac is not None and an is not None:
+        if isinstance(ac, tuple):
+            ac = ac[0] # assumes biallelic, as above
+        record.INFO["AC"] = an - ac
 
 def get_ref_pos_from_bed_interval(bed_interval):
     fourth_col = bed_interval[3]
     return int(fourth_col.split("-")[-1])
 
+COMPLEMENT = str.maketrans("ACGTacgtNn", "TGCAtgcaNn")
+
+
+def parse_ancestral_location(ancestral_location):
+    """Accepts 'contig:start-end' or 'contig:start-end:strand' (strand defaults to '+')."""
+    fields = ancestral_location.rsplit(":", 2)
+    if len(fields) == 3 and fields[2] in ("+", "-", "."):
+        chrom, str_start_end, strand = fields
+    else:
+        chrom, str_start_end = ancestral_location.rsplit(":", 1)
+        strand = "+"
+    start, end = str_start_end.split("-")
+    return chrom, int(start), int(end), strand
+
+
 def get_ancestral_state(anc_fasta, ancestral_location):
     if ancestral_location is None:
         return "N"
     #print(ancestral_location, flush=True)
-    chrom, str_start_end = ancestral_location.split(":")
-    start, end = str_start_end.split("-")
-    pos = int(end)
+    chrom, start, end, strand = parse_ancestral_location(ancestral_location)
+    if strand == ".":
+        # orientation of this alignment block could not be determined, so the base cannot
+        # be read reliably in either orientation
+        return "N"
+    pos = end
     # pos needs to be 1-based
-    return anc_fasta.fetch(chrom, (pos,pos))
+    base = anc_fasta.fetch(chrom, (pos,pos))
+    if strand == "-":
+        # the block maps to the ancestor on the minus strand, so the fetched base is the
+        # complement of the ancestral allele
+        base = base.translate(COMPLEMENT)
+    return base
 
     
 def annotate_vcf(input_vcf, ancestor_fasta, output_vcf, swap_ref_alt=False, filter_unpolarizable=False, remove_unpolarizable=False):
@@ -60,7 +92,11 @@ def annotate_vcf(input_vcf, ancestor_fasta, output_vcf, swap_ref_alt=False, filt
         ancestral_state = get_ancestral_state(anc_fasta, vcf_record.INFO.get("ancestral_location"))
         vcf_record.INFO["AA"] = ancestral_state
         count_total += 1
-        if (ancestral_state != vcf_record.REF) and (ancestral_state != vcf_record.ALT[0]):
+        # lowercase marks low-confidence calls in the ancestral fasta, so compare on case
+        upper_state = ancestral_state.upper()
+        upper_ref = vcf_record.REF.upper()
+        upper_alt = vcf_record.ALT[0].upper()
+        if (upper_state != upper_ref) and (upper_state != upper_alt):
             #print(vcf_record.CHROM, vcf_record.POS, ancestral_state, vcf_record.REF, vcf_record.ALT[0], flush=True)
             count_unpol += 1
             if filter_unpolarizable:
@@ -68,9 +104,9 @@ def annotate_vcf(input_vcf, ancestor_fasta, output_vcf, swap_ref_alt=False, filt
             if not remove_unpolarizable:
                 vcf_out.write_record(vcf_record)
         else:
-            if ancestral_state == vcf_record.REF:
+            if upper_state == upper_ref:
                 count_ref_anc += 1
-            elif ancestral_state == vcf_record.ALT[0]:
+            elif upper_state == upper_alt:
                 count_alt_anc += 1
                 if swap_ref_alt:
                     swap_alleles(vcf_record)

@@ -7,28 +7,34 @@ def remove_snp_clusters(vcf_file, output_file, reject_file, distance):
     vcf_out = Writer(output_file, vcf)
     vcf_reject = Writer(reject_file, vcf) if reject_file is not None else None
 
+    def emit(record, drop):
+        if drop:
+            if vcf_reject is not None:
+                vcf_reject.write_record(record)
+        else:
+            vcf_out.write_record(record)
+
+    # A record belongs to a cluster if it is within `distance` of *either*
+    # neighbour, so we can only decide about a record once we have seen the
+    # next one. Keep a one-record lookbehind plus whether that record was
+    # already clustered with the record before it.
     prev_record = None
-    prev_prev_record = None
+    prev_clustered = False
 
     for record in vcf:
-        if prev_record is None:
-            prev_record = record
-            continue
-        
-        if (record.CHROM != prev_record.CHROM) or (record.POS - prev_record.POS > distance):
-            vcf_out.write_record(prev_record)
-        else:
-            if vcf_reject is not None:
-                vcf_reject.write_record(prev_record)
-        prev_prev_record = prev_record
+        clustered = (
+            prev_record is not None
+            and record.CHROM == prev_record.CHROM
+            and record.POS - prev_record.POS <= distance
+        )
+        if prev_record is not None:
+            emit(prev_record, prev_clustered or clustered)
+        prev_clustered = clustered
         prev_record = record
-    
-    if prev_prev_record is not None:
-        if (prev_record.CHROM != prev_prev_record.CHROM) or (prev_record.POS - prev_prev_record.POS > distance):
-            vcf_out.write_record(prev_record)
-        else:
-            if vcf_reject is not None:
-                vcf_reject.write_record(prev_record)
+
+    # Last record (also covers the single-record case, where it is never clustered)
+    if prev_record is not None:
+        emit(prev_record, prev_clustered)
 
     vcf.close()
     vcf_out.close()

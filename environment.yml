@@ -49,6 +49,7 @@ dependencies:
   - r-genlib
   - r-devtools
   - r-ape
+  - r-pracma
   - statsmodels
   - orange3
   - igv-reports

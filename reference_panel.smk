@@ -1,9 +1,11 @@
 import polars as pl
+import math
 import sys
 import os
 import altair as alt
 import zarr
 import itertools
+import shutil
 # Add scripts directory to path
 sys.path.insert(1, './scripts')
 from workflow_support import *
@@ -41,8 +43,8 @@ unrelated_out = [f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"]
 ibis_ped_out = [f"{out_path}/refpanel/ibis/compare_ibis_ped_{config['name']}.ipynb"]
 
 # PCA output files
-pca_out = [f"{out_path}/refpanel/pca/{sset}_{config['name']}.eigenval" for sset in ["all", "unrelated"]]
-pca_plots_out = [f"{out_path}/refpanel/pca/{sset}_{config['name']}.ipynb" for sset in ["all", "unrelated"]]
+pca_out = [f"{out_path}/refpanel/pca/{sset}_{config['name']}.eigenval" for sset in ["all", "unrelated", "downsampled"]]
+pca_plots_out = [f"{out_path}/refpanel/pca/{sset}_{config['name']}.ipynb" for sset in ["all", "unrelated", "downsampled"]]
 
 # HaploNet output
 haplonet_out = [f"{out_path}/refpanel/haplonet/pca_{config['name']}.eigenvec"] + [f"{out_path}/refpanel/haplonet/admix_{config['name']}.k{k}.q" for k in [2, 3, 4, 5, 6]]
@@ -50,11 +52,42 @@ haplonet_pca_plot = [f"{out_path}/refpanel/haplonet/pca_{config['name']}.ipynb"]
 
 admixture_out = [f"{out_path}/refpanel/admixture/CV_all_{config['name']}.pdf"]
 
+smc_pops = ["CIEA", "NEPRC", "JHU"]
+# number of distinguished samples per group; SMC_MIN_DSAMPLES guards against a group
+# that is too small to be worth estimating at all
+SMC_N_DSAMPLES = 5
+SMC_MIN_DSAMPLES = 4
+# low-FROH subsets of a PCA cluster; the cut is FROH*1000 so it stays in the filename
+SMC_FROH_CUTS = [50, 10]
+smc_froh_groups = [f"lowroh{cut:03d}-cluster-{cluster}" for cut in SMC_FROH_CUTS for cluster in [0]]
+# sample-type-excluded subsets of a PCA cluster (sample_type in the metadata table)
+SMC_TISSUE_TYPES = ["Fibroblast", "Hair", "Skin", "Brain", "Blood", "Fingernail"]
+smc_tissue_groups = [f"nofibroblast-cluster-{cluster}" for cluster in [0]]
+# singleton-outlier-filtered subsets; mult is the multiple of the cluster's median
+# singleton count above which a sample is dropped
+SMC_SING_MULTS = [3]
+smc_sing_groups = [f"nosing{m}-cluster-{cluster}" for m in SMC_SING_MULTS for cluster in [0]]
+smc_grp_constraint = ("cluster-[0-9]+|pop-(" + "|".join(smc_pops) + ")"
+                      "|lowroh[0-9]+-cluster-[0-9]+"
+                      "|no(" + "|".join(t.lower() for t in SMC_TISSUE_TYPES) + ")-cluster-[0-9]+"
+                      "|nosing[0-9]+-cluster-[0-9]+")
 smc_out = [f"{out_path}/refpanel/smc/cluster-{cluster}_{config['name']}/model.final.pdf" for cluster in [0,1,2]] + [f"{out_path}/refpanel/smc/cluster-{cluster}_dsamples_{config['name']}/model.final.pdf" for cluster in [0,1,2]]
+smc_out += [f"{out_path}/refpanel/smc/pop-{popu}_{config['name']}/model.final.pdf" for popu in smc_pops] + [f"{out_path}/refpanel/smc/pop-{popu}_dsamples_{config['name']}/model.final.pdf" for popu in smc_pops]
+smc_out += [f"{out_path}/refpanel/smc/{grp}_{config['name']}/model.final.pdf" for grp in smc_froh_groups] + [f"{out_path}/refpanel/smc/{grp}_dsamples_{config['name']}/model.final.pdf" for grp in smc_froh_groups]
+smc_out += [f"{out_path}/refpanel/smc/{grp}_{config['name']}/model.final.pdf" for grp in smc_tissue_groups] + [f"{out_path}/refpanel/smc/{grp}_dsamples_{config['name']}/model.final.pdf" for grp in smc_tissue_groups]
+smc_out += [f"{out_path}/refpanel/smc/{grp}_{config['name']}/model.final.pdf" for grp in smc_sing_groups] + [f"{out_path}/refpanel/smc/{grp}_dsamples_{config['name']}/model.final.pdf" for grp in smc_sing_groups]
+
+roh_out = [f"{out_path}/refpanel/roh/all_{config['name']}.froh.tsv"]
 
 pyrho_out = [f"{out_path}/refpanel/pyrho/cluster-{cluster}_{config['name']}_{chrom}_optimized.txt" for cluster in [0,] for chrom in autosomal_chroms]
 
-gone_out = [f"{out_path}/refpanel/gone/Output_Ne_all_{config['name']}"]
+# kept explicit: adding a pop to smc_pops should not silently queue new GONE replicates
+gone_groups = ["cluster-0", "pop-CIEA", "pop-NEPRC"]
+GONE_NREPS = 10
+GONE_NSNPS = 200_000
+gone_out = [f"{out_path}/refpanel/gone/Output_Ne_{grp}_rep{rep}_{config['name']}"
+            for grp in gone_groups for rep in range(GONE_NREPS)]
+gone_agg_out = [f"{out_path}/refpanel/gone/Ne_all-runs_{config['name']}.tsv"]
 
 zarr_out = [f"{out_path}/refpanel/zarr/{chrom}_{config['name']}.zarr" for chrom in autosomal_chroms]
 zarr_acc_out = [f"{out_path}/refpanel/zarr/callable_{config['name']}.zarr/{chrom}" for chrom in autosomal_chroms]
@@ -75,11 +108,16 @@ ld_pops = ["CIEA","NEPRC", "WNPRC-A", "WNPRC", "JHU", "NIH", "SNPRC","all"]
 out_fst = [ f"{out_path}/refpanel/fst/unrelated_{config['name']}.fst.summary"]
 out_sift = [f"{out_path}/refpanel/sift/{chrom}_{config['name']}.unfiltered.sift.allele-counts_pred.tsv" for chrom in autosomal_chroms[:10]]
 
+# win size: number of windows to draw
+MOMENTS_WINDOWS = {4_000_000: 400, 20_000_000: 60}
+moments_dir = f"{out_path}/moments/win-{{win_size}}"
+moments_out = [f"{out_path}/moments/win-{win}/vcf/CIEA-NEPRC_{num:04d}.vcf.gz" for win, num_windows in MOMENTS_WINDOWS.items() for num in range(num_windows)] + [f"{out_path}/moments/win-{win}/vcf/CIEA-NEPRC_all.vcf.gz" for win in MOMENTS_WINDOWS]
+moments_rec_map_out = [f"{out_path}/moments/win-{win}/rec_map/cluster-0_{chrom}.map" for win in MOMENTS_WINDOWS for chrom in autosomal_chroms]
+moments_cm_out = [f"{out_path}/moments/win-{win}/regions/regions_cM.pdf" for win in MOMENTS_WINDOWS]
+
 rule all:
     input: 
-        ibis_out, unrelated_out, snps_in_ref_panel, pca_out, pca_plots_out, haplonet_out, 
-        haplonet_pca_plot, eagle_out, ibis_ped_out, gone_out, smc_out, zarr_out, zarr_acc_out, 
-        het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_fst, out_sift, sweep_plots, pyrho_out
+        moments_rec_map_out, moments_cm_out,moments_out, moments_cm_out, pca_out, gone_out, out_sift, roh_out, smc_out #ibis_out, unrelated_out, snps_in_ref_panel, pca_out, pca_plots_out, haplonet_out, haplonet_pca_plot, eagle_out, ibis_ped_out, gone_out, smc_out, zarr_out, zarr_acc_out, het_out, het_acc_out, sweepfinder_out, out_dadi_plot, sweepfinder_out_top1, sweepfinder_out_top1_annotated, admixture_out, out_fst, out_sift, sweep_plots, pyrho_out, moments_out
 
 ## Splitting and adjusting the original VCF file
 
@@ -212,9 +250,9 @@ rule concat_chrom_plink:
         plink_fams=[f"{out_path}/refpanel/plink/{chrom}_{config['name']}.fam" for chrom in autosomal_chroms],
         plink_bims=[f"{out_path}/refpanel/plink/{chrom}_{config['name']}.bim" for chrom in autosomal_chroms]
     output:
-        bed=temp(f"{out_path}/refpanel/plink/all_{config['name']}.bed"),
-        fam=temp(f"{out_path}/refpanel/plink/all_{config['name']}.fam"),
-        bim=temp(f"{out_path}/refpanel/plink/all_{config['name']}.bim")
+        bed=f"{out_path}/refpanel/plink/all_{config['name']}.bed",
+        fam=f"{out_path}/refpanel/plink/all_{config['name']}.fam",
+        bim=f"{out_path}/refpanel/plink/all_{config['name']}.bim"
     run:
         tmp_filelist = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'filelist.txt')
         with open(tmp_filelist, 'w') as f:
@@ -291,11 +329,32 @@ rule get_unrelated_set:
         ftemp = tempfile.NamedTemporaryFile()
         shell("papermill scripts/find_unrelated_set.ipynb {ftemp.name} -p path_ibis_input {input[0]} -p path_independent_out {output[0]} -p kinship_threshold {params.kinship_threshold}")
 
+## Down-sampling the unrelated set to a max number of individuals per recoded_source
+rule get_downsampled_set:
+    input:
+        unrelated_samples = f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt",
+        demo = "data/meta/recoded_demo.tsv"
+    output: f"{out_path}/refpanel/downsampled-samples_{config['name']}.txt"
+    params:
+        max_per_source = 5
+    run:
+        unrelated_df = pl.read_csv(input.unrelated_samples, separator="\t", has_header=False, new_columns=["id"])
+        demo_df = pl.read_csv(input.demo, separator="\t", has_header=True).select(["id", "recoded_source"])
+        selected_df = (unrelated_df.join(demo_df, on="id", how="left")
+                       .drop_nulls("recoded_source")
+                       .sort(["recoded_source", "id"])
+                       .group_by("recoded_source", maintain_order=True)
+                       .head(params.max_per_source))
+        print(selected_df.group_by("recoded_source").len().sort("recoded_source"))
+        selected_df.select(["id"]).write_csv(output[0], separator="\t", include_header=False)
+
 def get_sset_fname(wildcards):
     if wildcards.sset == "all":
         return f"{out_path}/ssets/highcov_notchimeric_samples_{config['name']}.txt"
     elif wildcards.sset == "unrelated":
         return f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"
+    elif wildcards.sset == "downsampled":
+        return f"{out_path}/refpanel/downsampled-samples_{config['name']}.txt"
     elif wildcards.sset.startswith("smc-cluster-"):
         cluster = wildcards.sset.split("-")[-1]
         return f"{out_path}/refpanel/smc/cluster-{cluster}_samples_{config['name']}.txt"
@@ -403,15 +462,24 @@ rule haplonet_admix:
 ## ADMIXTURE
 
 rule get_unrelated_pruned_plink:
-    input: bed = f"{out_path}/refpanel/plink/all_{config['name']}.bed", unrelated_samples=f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"
+    input:
+        bed=f"{out_path}/refpanel/plink/all_{config['name']}.bed",
+        fam=f"{out_path}/refpanel/plink/all_{config['name']}.fam",
+        bim=f"{out_path}/refpanel/plink/all_{config['name']}.bim",
+        unrelated_samples=f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"
     output: f"{out_path}/refpanel/admixture/all_{config['name']}.bed"
     run:
         input_root = os.path.splitext(input["bed"])[0]
-        pruned_root = f"{input_root}_pruned"
+        # the pruning intermediates go to a scratch dir: writing them next to the
+        # (temp) input bfile leaves undeclared files that later runs can pick up stale
+        tmp_dir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        prune_root = os.path.join(tmp_dir, "all")
+        pruned_root = f"{prune_root}_pruned"
         out_root = os.path.splitext(output[0])[0]
-        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --indep-pairwise 100 10 0.2 --out {input_root}")
-        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --extract {input_root}.prune.in --make-bed --out {pruned_root}")
+        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --indep-pairwise 100 10 0.2 --out {prune_root}")
+        shell(f"plink --threads 4 --memory 20000 --bfile {input_root} --extract {prune_root}.prune.in --make-bed --out {pruned_root}")
         shell(f"plink --threads 4 --memory 20000 --bfile {pruned_root} --keep-fam {input.unrelated_samples} --make-bed --out {out_root}")
+        shell(f"rm -rf {tmp_dir}")
 
 rule cross_validation_admixture:
     input:
@@ -474,14 +542,15 @@ rule missing_mask:
         shell("tabix -p bed {output[0]}")
 
 rule set_for_smcpp:
+    wildcard_constraints: grp="cluster-[0-9]+"
     input: unrelated_samples=f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt", pca_eigenval=f"{out_path}/refpanel/pca/unrelated_{config['name']}.eigenval", plot_pca=f"{out_path}/refpanel/pca/unrelated_{config['name']}.ipynb"
-    output: f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt"
+    output: f"{out_path}/refpanel/smc/{{grp}}_samples_{config['name']}.txt"
     run:
         unrelated_df = pl.read_csv(input['unrelated_samples'], has_header=False, separator="\t")
         unrelated_samples = set(unrelated_df[unrelated_df.columns[0]].to_list())
         path_to_clustered_labels = input['pca_eigenval'].replace(".eigenval", ".clustered_samples.tsv")
         clustered_df = pl.read_csv(path_to_clustered_labels, separator="\t")
-        cluster_label = f"Pop{wildcards.cluster}"
+        cluster_label = f"Pop{wildcards.grp.split('-')[-1]}"
         clustered_samples = set(clustered_df.filter(pl.col("pop") == cluster_label)["id"].to_list())
         selected_samples = unrelated_samples.intersection(clustered_samples)
         print(f"Number of unrelated samples: {len(unrelated_samples)}", flush=True)
@@ -490,13 +559,213 @@ rule set_for_smcpp:
         with open(output[0], "w") as f:
             f.write("\n".join(selected_samples))
 
+## Per-population (recoded_source) sample sets for smc++, unrelateds only
+rule set_for_smcpp_pop:
+    input:
+        # ancient: keep the smc sample definitions pinned to the unrelated set the
+        # existing runs used; refresh it deliberately, not as a side effect of a
+        # temp() plink rebuild triggered by some other target
+        unrelated_samples = ancient(f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"),
+        demo = "data/meta/recoded_demo.tsv"
+    output: f"{out_path}/refpanel/smc/pop-{{popu}}_samples_{config['name']}.txt"
+    params: min_samples = SMC_MIN_DSAMPLES
+    wildcard_constraints: popu = "|".join(smc_pops)
+    run:
+        unrelated_df = pl.read_csv(input.unrelated_samples, separator="\t", has_header=False, new_columns=["id"])
+        demo_df = pl.read_csv(input.demo, separator="\t", has_header=True).select(["id", "recoded_source"])
+        selected_df = (unrelated_df.join(demo_df, on="id", how="left")
+                       .filter(pl.col("recoded_source") == wildcards.popu)
+                       .sort("id"))
+        print(f"Number of unrelated {wildcards.popu} samples: {selected_df.height}", flush=True)
+        assert selected_df.height >= params.min_samples, f"Fewer than {params.min_samples} unrelated samples for {wildcards.popu}"
+        selected_df.select(["id"]).write_csv(output[0], separator="\t", include_header=False)
+
+## ROH on the reference panel, used to build low-FROH sample sets below.
+## Own plink files: reusing output/refpanel/plink/* would re-derive the unrelated set and PCA clusters.
+## Window parameters scaled to ~23M autosomal SNPs (~1 per 117 bp).
+rule vcf_to_plink_roh:
+    input: f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz"
+    output:
+        bed=temp(f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.bed"),
+        fam=temp(f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.fam"),
+        bim=temp(f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.bim")
+    wildcard_constraints: chrom="chr[0-9]+"
+    resources: threads=2
+    run:
+        out = os.path.splitext(output["bed"])[0]
+        shell("plink --threads {resources.threads} --memory 10000 --vcf {input[0]} "
+              "--allow-extra-chr --set-missing-var-ids '@:#\$1,\$2' --make-bed --out " + out)
+
+## ROH are called per chromosome and concatenated; they cannot span chromosomes,
+## so this is equivalent to calling on a merged bfile and avoids a 23M-variant merge.
+rule plink_roh_chrom:
+    input:
+        bed=f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.bed",
+        fam=f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.fam",
+        bim=f"{out_path}/refpanel/roh/plink/{{chrom}}_{config['name']}.bim"
+    output: hom=f"{out_path}/refpanel/roh/{{chrom}}_{config['name']}.hom"
+    wildcard_constraints: chrom="chr[0-9]+"
+    resources: threads=2
+    run:
+        input_root = os.path.splitext(input["bed"])[0]
+        out_root = os.path.splitext(output["hom"])[0] + ".tmp"
+        shell("plink --threads {resources.threads} --memory 20000 --bfile " + input_root +
+              " --allow-extra-chr --homozyg"
+              " --homozyg-snp 1000 --homozyg-kb 1000 --homozyg-density 100 --homozyg-gap 1000"
+              " --homozyg-window-snp 1000 --homozyg-window-het 3 --homozyg-window-missing 30"
+              " --homozyg-window-threshold 0.05"
+              " --out " + out_root)
+        # plink pads .hom into fixed-width columns; squeeze to a real tsv
+        shell(f"tr -s ' ' '\\t' < {out_root}.hom | sed 's/^\\t//' > {output.hom}")
+        shell(f"rm -f {out_root}.hom {out_root}.hom.indiv {out_root}.hom.summary {out_root}.log {out_root}.nosex")
+
+rule froh_refpanel:
+    input:
+        hom=[f"{out_path}/refpanel/roh/{chrom}_{config['name']}.hom" for chrom in autosomal_chroms],
+        roster=f"{out_path}/ssets/highcov_notchimeric_samples_{config['name']}.txt"
+    output: froh=f"{out_path}/refpanel/roh/all_{config['name']}.froh.tsv"
+    run:
+        # denominator: total autosomal span of the assembly
+        autosome_bp = chrom_sizes.filter(pl.col("chromosome").is_in(autosomal_chroms))["size"].sum()
+        hom = pl.concat([pl.read_csv(f, separator="\t") for f in input.hom])
+        per_sample = (hom.group_by("IID")
+                         .agg(sum_roh_kb=pl.sum("KB"), count_roh=pl.len())
+                         .with_columns(froh=1000 * pl.col("sum_roh_kb") / autosome_bp))
+        # samples with no called ROH are absent from the .hom files; carry them at froh=0
+        roster = pl.read_csv(input.roster, has_header=False, separator="\t",
+                             new_columns=["IID"]).select("IID")
+        per_sample = (roster.join(per_sample, on="IID", how="left")
+                            .with_columns(pl.col("sum_roh_kb").fill_null(0.0),
+                                          pl.col("count_roh").fill_null(0),
+                                          pl.col("froh").fill_null(0.0))
+                            .sort("froh"))
+        print(f"Autosomal span: {autosome_bp} bp; {per_sample.height} samples", flush=True)
+        print(per_sample.select("froh").describe(), flush=True)
+        per_sample.write_csv(output.froh, separator="\t")
+
+## Low-FROH subset of a PCA cluster. {cut} is FROH*1000, so lowroh050 == FROH < 0.05.
+rule set_for_smcpp_lowroh:
+    input:
+        cluster_samples=ancient(f"{out_path}/refpanel/smc/cluster-{{c}}_samples_{config['name']}.txt"),
+        froh=f"{out_path}/refpanel/roh/all_{config['name']}.froh.tsv"
+    output: f"{out_path}/refpanel/smc/lowroh{{cut}}-cluster-{{c}}_samples_{config['name']}.txt"
+    params: min_samples = SMC_MIN_DSAMPLES
+    wildcard_constraints: cut="[0-9]+", c="[0-9]+"
+    run:
+        cutoff = int(wildcards.cut) / 1000
+        cluster_df = pl.read_csv(input.cluster_samples, has_header=False, separator="\t",
+                                 new_columns=["IID"])
+        froh_df = pl.read_csv(input.froh, separator="\t").select(["IID", "froh"])
+        joined = cluster_df.join(froh_df, on="IID", how="left")
+        missing = joined.filter(pl.col("froh").is_null())["IID"].to_list()
+        assert not missing, f"No FROH estimate for {len(missing)} cluster-{wildcards.c} samples: {missing}"
+        selected_df = joined.filter(pl.col("froh") < cutoff).sort("IID")
+        print(f"cluster-{wildcards.c}: {cluster_df.height} samples, "
+              f"{selected_df.height} with FROH < {cutoff}", flush=True)
+        assert selected_df.height >= params.min_samples, \
+            f"Only {selected_df.height} samples with FROH < {cutoff} in cluster-{wildcards.c}"
+        selected_df.select(["IID"]).write_csv(output[0], separator="\t", include_header=False)
+
+## PCA cluster with one sample_type removed, e.g. nofibroblast-cluster-0.
+## Note this is close to a colony filter in practice: in cluster-0 every WNPRC and
+## NEPRC sample is Fibroblast, so excluding fibroblasts also drops those colonies.
+rule set_for_smcpp_notissue:
+    input:
+        cluster_samples=ancient(f"{out_path}/refpanel/smc/cluster-{{c}}_samples_{config['name']}.txt"),
+        # no rule produces this; it is maintained by scripts/collate_metadata.ipynb
+        sample_types=ancient(f"{out_path}/recoded-source_added-sample-type_metadata.tsv")
+    output: f"{out_path}/refpanel/smc/no{{stype}}-cluster-{{c}}_samples_{config['name']}.txt"
+    params: min_samples = SMC_MIN_DSAMPLES
+    wildcard_constraints:
+        stype="|".join(t.lower() for t in SMC_TISSUE_TYPES),
+        c="[0-9]+"
+    run:
+        cluster_df = pl.read_csv(input.cluster_samples, has_header=False, separator="\t",
+                                 new_columns=["IID"])
+        types_df = (pl.read_csv(input.sample_types, separator="\t")
+                      .select(["sample", "sample_type"])
+                      .rename({"sample": "IID"}))
+        joined = cluster_df.join(types_df, on="IID", how="left")
+        missing = joined.filter(pl.col("sample_type").is_null())["IID"].to_list()
+        assert not missing, f"No sample_type for {len(missing)} cluster-{wildcards.c} samples: {missing}"
+        selected_df = (joined.filter(pl.col("sample_type").str.to_lowercase() != wildcards.stype)
+                             .sort("IID"))
+        dropped = joined.height - selected_df.height
+        assert dropped > 0, f"No {wildcards.stype} samples found in cluster-{wildcards.c}"
+        print(f"cluster-{wildcards.c}: {joined.height} samples, dropped {dropped} "
+              f"{wildcards.stype}, kept {selected_df.height}", flush=True)
+        print(selected_df.group_by("sample_type").len().sort("sample_type"), flush=True)
+        assert selected_df.height >= params.min_samples, \
+            f"Only {selected_df.height} non-{wildcards.stype} samples in cluster-{wildcards.c}"
+        selected_df.select(["IID"]).write_csv(output[0], separator="\t", include_header=False)
+
+## Per-sample singleton counts within a cluster. Samples whose private-variant load is
+## far above the rest inflate SMC++'s recent-epoch Ne, so they get dropped below.
+## Counted on the same chromosomes vcf2smc uses.
+rule singleton_counts_chrom:
+    input:
+        vcf=f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz",
+        samples=ancient(f"{out_path}/refpanel/smc/cluster-{{c}}_samples_{config['name']}.txt")
+    output: f"{out_path}/refpanel/singletons/{{chrom}}_cluster-{{c}}_{config['name']}.counts.tsv"
+    wildcard_constraints: chrom="chr[0-9]+", c="[0-9]+"
+    run:
+        stats = output[0] + ".stats"
+        shell(f"bcftools view -S {input.samples} --force-samples {input.vcf} -Ou | "
+              f"bcftools view -m2 -M2 -v snps -Ou | bcftools stats -s - > {stats}")
+        # the '# PSC' comment names each column, and its tab offsets line up with the
+        # PSC data rows, so the nSingletons index can be read off rather than hardcoded
+        col, rows = None, []
+        for line in open(stats):
+            if line.startswith("# PSC") and "nSingletons" in line:
+                col = next(i for i, f in enumerate(line.split("\t")) if "nSingletons" in f)
+            elif line.startswith("PSC\t"):
+                f = line.rstrip("\n").split("\t")
+                rows.append((f[2], int(f[col])))
+        assert col is not None and rows, f"no PSC block in {stats}"
+        with open(output[0], "w") as fh:
+            fh.write("sample\tn_singletons\n")
+            for sample, n in sorted(rows):
+                fh.write(f"{sample}\t{n}\n")
+        shell(f"rm -f {stats}")
+
+rule set_for_smcpp_nosing:
+    input:
+        cluster_samples=ancient(f"{out_path}/refpanel/smc/cluster-{{c}}_samples_{config['name']}.txt"),
+        counts=[f"{out_path}/refpanel/singletons/{chrom}_cluster-{{c}}_{config['name']}.counts.tsv"
+                for chrom in autosomal_chroms[:5]]
+    output:
+        samples=f"{out_path}/refpanel/smc/nosing{{mult}}-cluster-{{c}}_samples_{config['name']}.txt",
+        outliers=f"{out_path}/refpanel/singletons/outliers_nosing{{mult}}-cluster-{{c}}_{config['name']}.tsv"
+    params: min_samples = SMC_MIN_DSAMPLES
+    wildcard_constraints: mult="[0-9]+", c="[0-9]+"
+    run:
+        counts = (pl.concat([pl.read_csv(f, separator="\t") for f in input.counts])
+                    .group_by("sample").agg(n_singletons=pl.sum("n_singletons")))
+        cluster_df = pl.read_csv(input.cluster_samples, has_header=False, separator="\t",
+                                 new_columns=["sample"])
+        joined = cluster_df.join(counts, on="sample", how="left")
+        missing = joined.filter(pl.col("n_singletons").is_null())["sample"].to_list()
+        assert not missing, f"No singleton count for {len(missing)} samples: {missing}"
+        median = joined["n_singletons"].median()
+        threshold = int(wildcards.mult) * median
+        flagged = joined.filter(pl.col("n_singletons") > threshold).sort("n_singletons", descending=True)
+        kept = joined.filter(pl.col("n_singletons") <= threshold).sort("sample")
+        print(f"cluster-{wildcards.c}: median {median:,.0f} singletons, threshold {threshold:,.0f} "
+              f"({wildcards.mult}x median), dropped {flagged.height}, kept {kept.height}", flush=True)
+        (flagged.with_columns(cluster_median=median, threshold=threshold,
+                              ratio_to_median=pl.col("n_singletons") / median)
+                .write_csv(output.outliers, separator="\t"))
+        assert kept.height >= params.min_samples, \
+            f"Only {kept.height} samples left in cluster-{wildcards.c} after dropping singleton outliers"
+        kept.select(["sample"]).write_csv(output.samples, separator="\t", include_header=False)
+
 checkpoint wait_for_smc_samples_set:
-    input: f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt"
-    output: touch(f"{out_path}/refpanel/smc/checked_cluster_{{cluster}}_samples_set.touch")
+    input: f"{out_path}/refpanel/smc/{{grp}}_samples_{config['name']}.txt"
+    output: touch(f"{out_path}/refpanel/smc/checked_{{grp}}_samples_set.touch")
 
 def aggregate_smc_estimate_inputs(wildcards):
-    checkpoints.wait_for_smc_samples_set.get(cluster=wildcards.cluster)
-    smc_samples_path = f"{out_path}/refpanel/smc/cluster-{wildcards.cluster}_samples_{config['name']}.txt"
+    checkpoints.wait_for_smc_samples_set.get(grp=wildcards.grp)
+    smc_samples_path = f"{out_path}/refpanel/smc/{wildcards.grp}_samples_{config['name']}.txt"
     # Read the mosdepth summary file
     mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
     
@@ -507,11 +776,11 @@ def aggregate_smc_estimate_inputs(wildcards):
     # Filter and sort the mosdepth DataFrame
     distinguished_samples = mdepth.filter(
         (pl.col("column_1") == "total") & (pl.col("column_7").is_in(samples))
-    ).sort("column_4", descending=True)["column_7"].to_list() 
-    assert len(distinguished_samples) > 5, "Less than 5 high-coverage samples"
-    distinguished_samples = distinguished_samples[:5] #picking the 15 samples with highest depth
+    ).sort("column_4", descending=True)["column_7"].to_list()
+    assert len(distinguished_samples) >= SMC_MIN_DSAMPLES, f"Fewer than {SMC_MIN_DSAMPLES} samples with depth info in {wildcards.grp}"
+    distinguished_samples = distinguished_samples[:SMC_N_DSAMPLES] # samples with highest depth
 
-    return expand(f"{out_path}/refpanel/smc/cluster-{wildcards.cluster}_{{chrom}}_{{dsample}}_{config['name']}.smc.gz", 
+    return expand(f"{out_path}/refpanel/smc/{wildcards.grp}_{{chrom}}_{{dsample}}_{config['name']}.smc.gz", 
                  chrom=autosomal_chroms[:5], 
                  dsample=distinguished_samples)
 
@@ -519,12 +788,13 @@ def aggregate_smc_estimate_inputs(wildcards):
 rule vcf2smc:
     input: 
         vcf=f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz", 
-        unrelated_samples=f"{out_path}/refpanel/smc/cluster-{{cluster}}_samples_{config['name']}.txt",
+        unrelated_samples=f"{out_path}/refpanel/smc/{{grp}}_samples_{config['name']}.txt",
         tbi=f"{out_path}/eagle/{{chrom}}_{config['name']}_highcov-notchimeric.phased.vcf.gz.tbi",
         missing_mask=f"{out_path}/missing_mask/{{chrom}}_{config['name']}.missing_mask.bed.gz"
     output: 
-        smc=f"{out_path}/refpanel/smc/cluster-{{cluster}}_{{chrom}}_{{dsample}}_{config['name']}.smc.gz"
+        smc=f"{out_path}/refpanel/smc/{{grp}}_{{chrom}}_{{dsample}}_{config['name']}.smc.gz"
     container: "docker://terhorst/smcpp:latest"
+    wildcard_constraints: grp=smc_grp_constraint, chrom="chr[0-9XY]+"
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -544,12 +814,12 @@ rule smc_estimate_all:
     input:
         aggregate_smc_estimate_inputs
     output: 
-        out_dir=directory(f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}"), 
-        model_json=f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}/model.final.json"
+        out_dir=directory(f"{out_path}/refpanel/smc/{{grp}}_{config['name']}"), 
+        model_json=f"{out_path}/refpanel/smc/{{grp}}_{config['name']}/model.final.json"
     container: "docker://terhorst/smcpp:latest"
-    params: mut_rate=1e-8
-    resources: threads=12
-    wildcard_constraints: cluster="[0-9]+"
+    params: mut_rate=5e-9
+    resources: threads=4
+    wildcard_constraints: grp=smc_grp_constraint
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -558,14 +828,14 @@ rule smc_estimate_all:
 
 rule smc_estimate:
     input:
-        [f"{out_path}/refpanel/smc/cluster-{{cluster}}_{chrom}_{{dsample}}_{config['name']}.smc.gz" for chrom in autosomal_chroms[:5]]
+        [f"{out_path}/refpanel/smc/{{grp}}_{chrom}_{{dsample}}_{config['name']}.smc.gz" for chrom in autosomal_chroms[:5]]
     output: 
-        out_dir=directory(f"{out_path}/refpanel/smc/cluster-{{cluster}}_{{dsample}}_{config['name']}"), 
-        model_json=f"{out_path}/refpanel/smc/cluster-{{cluster}}_{{dsample}}_{config['name']}/model.final.json"
+        out_dir=directory(f"{out_path}/refpanel/smc/{{grp}}_{{dsample}}_{config['name']}"), 
+        model_json=f"{out_path}/refpanel/smc/{{grp}}_{{dsample}}_{config['name']}/model.final.json"
     container: "docker://terhorst/smcpp:latest"
-    params: mut_rate=1e-8
-    resources: threads=12
-    wildcard_constraints: cluster="[0-9]+"
+    params: mut_rate=5e-9
+    resources: threads=4
+    wildcard_constraints: grp=smc_grp_constraint
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -573,8 +843,8 @@ rule smc_estimate:
         """
 
 def aggregate_smc_plot_inputs(wildcards):
-    checkpoints.wait_for_smc_samples_set.get(cluster=wildcards.cluster)
-    smc_samples_path = f"{out_path}/refpanel/smc/cluster-{wildcards.cluster}_samples_{config['name']}.txt"
+    checkpoints.wait_for_smc_samples_set.get(grp=wildcards.grp)
+    smc_samples_path = f"{out_path}/refpanel/smc/{wildcards.grp}_samples_{config['name']}.txt"
     # Read the mosdepth summary file
     mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
     
@@ -585,15 +855,17 @@ def aggregate_smc_plot_inputs(wildcards):
     # Filter and sort the mosdepth DataFrame
     distinguished_samples = mdepth.filter(
         (pl.col("column_1") == "total") & (pl.col("column_7").is_in(samples))
-    ).sort("column_4", descending=True)["column_7"][:5].to_list() #picking the three samples with highest depth
+    ).sort("column_4", descending=True)["column_7"].to_list()
+    assert len(distinguished_samples) >= SMC_MIN_DSAMPLES, f"Fewer than {SMC_MIN_DSAMPLES} samples with depth info in {wildcards.grp}"
+    distinguished_samples = distinguished_samples[:SMC_N_DSAMPLES] # must match aggregate_smc_estimate_inputs
 
-    return expand(f"{out_path}/refpanel/smc/cluster-{wildcards.cluster}_{{dsample}}_{config['name']}/model.final.json", dsample=distinguished_samples)
+    return expand(f"{out_path}/refpanel/smc/{wildcards.grp}_{{dsample}}_{config['name']}/model.final.json", dsample=distinguished_samples)
 
 rule smc_plot:
     input: aggregate_smc_plot_inputs
-    output: f"{out_path}/refpanel/smc/cluster-{{cluster}}_dsamples_{config['name']}/model.final.pdf"
+    output: f"{out_path}/refpanel/smc/{{grp}}_dsamples_{config['name']}/model.final.pdf"
     container: "docker://terhorst/smcpp:latest"
-    wildcard_constraints: cluster="[0-9]+"
+    wildcard_constraints: grp=smc_grp_constraint
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -601,10 +873,10 @@ rule smc_plot:
         """
 
 rule smc_plot_all:
-    input: f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}/model.final.json"
-    output: f"{out_path}/refpanel/smc/cluster-{{cluster}}_{config['name']}/model.final.pdf"
+    input: f"{out_path}/refpanel/smc/{{grp}}_{config['name']}/model.final.json"
+    output: f"{out_path}/refpanel/smc/{{grp}}_{config['name']}/model.final.pdf"
     container: "docker://terhorst/smcpp:latest"
-    wildcard_constraints: cluster="[0-9]+"
+    wildcard_constraints: grp=smc_grp_constraint
     shell:
         """
         cd /mnt/scratch/rodrigmu/marmoset-analyses
@@ -730,7 +1002,7 @@ rule annotate_outlier_windows:
 rule gone_input_parameters_file:
     output: f"{out_path}/refpanel/gone/input_parameters.txt"
     resources: threads=8
-    params: max_nchrom = 10
+    params: max_nchrom = 22
     run:
         tmp_file = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'input.txt')
         shell("wget -O {tmp_file} https://raw.githubusercontent.com/esrud/GONE/refs/heads/master/Linux/INPUT_PARAMETERS_FILE")
@@ -739,25 +1011,69 @@ rule gone_input_parameters_file:
         shell(f"rm {tmp_file}")
 
 rule gone_flat_plink_files:
-    input: bed_file = f"{out_path}/refpanel/plink/all_{config['name']}.bed", unrelated_samples = f"{out_path}/refpanel/smc/cluster-0_samples_{config['name']}.txt"
-    output: ped_file = f"{out_path}/refpanel/gone/all_{config['name']}.ped"
+    input:
+        bed_file = f"{out_path}/refpanel/plink/all_{config['name']}.bed",
+        fam_file = f"{out_path}/refpanel/plink/all_{config['name']}.fam",
+        bim_file = f"{out_path}/refpanel/plink/all_{config['name']}.bim",
+        samples = f"{out_path}/refpanel/smc/{{grp}}_samples_{config['name']}.txt"
+    output:
+        ped_file = f"{out_path}/refpanel/gone/{{grp}}_rep{{rep}}_{config['name']}.ped",
+        map_file = f"{out_path}/refpanel/gone/{{grp}}_rep{{rep}}_{config['name']}.map"
+    wildcard_constraints: grp=smc_grp_constraint, rep="[0-9]+"
+    params: nsnps = GONE_NSNPS
     run:
         input_root = os.path.splitext(input.bed_file)[0]
         out_root = os.path.splitext(output.ped_file)[0]
-        shell("plink --bfile {input_root} --keep-fam {input.unrelated_samples} --mac 1 --thin 0.1 --recode tab --out {out_root}")
+        # each replicate draws a different SNP subset; the seed keeps the draw re-derivable
+        seed = 20250819 + int(wildcards.rep)
+        shell("plink --memory 16000 --threads 2 --bfile {input_root} --keep-fam {input.samples} --mac 1 "
+              "--thin-count {params.nsnps} --seed {seed} --recode tab --out {out_root}")
 
 rule gone_run:
-    input: input_params = f"{out_path}/refpanel/gone/input_parameters.txt", ped_file = f"{out_path}/refpanel/gone/all_{config['name']}.ped"
-    output: f"{out_path}/refpanel/gone/Output_Ne_all_{config['name']}"
+    input:
+        input_params = f"{out_path}/refpanel/gone/input_parameters.txt",
+        ped_file = f"{out_path}/refpanel/gone/{{grp}}_rep{{rep}}_{config['name']}.ped",
+        map_file = f"{out_path}/refpanel/gone/{{grp}}_rep{{rep}}_{config['name']}.map"
+    output:
+        ne = f"{out_path}/refpanel/gone/Output_Ne_{{grp}}_rep{{rep}}_{config['name']}",
+        d2 = f"{out_path}/refpanel/gone/Output_d2_{{grp}}_rep{{rep}}_{config['name']}"
+    wildcard_constraints: grp=smc_grp_constraint, rep="[0-9]+"
+    resources: cpus_per_task=8, runtime=240, mem_mb=16000
     run:
-        shell("cp {input.input_params} ./INPUT_PARAMETERS_FILE")
-        ped_root = f"all_{config['name']}"
-        shell(f"cp {input.ped_file} ./{ped_root}.ped")
-        map_file = input.ped_file.replace(".ped", ".map")
-        shell(f"cp {map_file} ./{ped_root}.map")
-        shell("./GONE.sh {ped_root}")
-        shell(f"mv Output_Ne_{ped_root} {output}")
-        shell(f"rm -rf ./{ped_root}.ped ./{ped_root}.map ./INPUT_PARAMETERS_FILE")
+        # GONE.sh works entirely in $PWD using fixed filenames (data.ped, TEMPORARY_FILES, outfileLD, ...),
+        # so every run needs its own directory or concurrent runs clobber each other.
+        repo = "/mnt/scratch/rodrigmu/marmoset-analyses"
+        rundir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        root = f"{wildcards.grp}_rep{wildcards.rep}_{config['name']}"
+        shell(f"ln -s {repo}/PROGRAMMES {rundir}/PROGRAMMES")
+        shell(f"cp {repo}/GONE.sh {rundir}/GONE.sh && chmod +x {rundir}/GONE.sh")
+        shell(f"cp {input.input_params} {rundir}/INPUT_PARAMETERS_FILE")
+        shell(f"cp {input.ped_file} {rundir}/{root}.ped")
+        shell(f"cp {input.map_file} {rundir}/{root}.map")
+        shell(f"cd {rundir} && ./GONE.sh {root}")
+        shell(f"mv {rundir}/Output_Ne_{root} {output.ne}")
+        shell(f"mv {rundir}/Output_d2_{root} {output.d2}")
+        shell(f"rm -rf {rundir}")
+
+rule gone_aggregate:
+    input: gone_out
+    output: f"{out_path}/refpanel/gone/Ne_all-runs_{config['name']}.tsv"
+    run:
+        # Output_Ne_* starts with a one-line preamble ("Ne averages over N independent estimates.")
+        # before the real header row, hence skip_rows=1
+        dfs = []
+        for fname in input:
+            root = os.path.basename(fname).replace("Output_Ne_", "").replace(f"_{config['name']}", "")
+            grp, rep = root.rsplit("_rep", 1)
+            population = grp[len("pop-"):] if grp.startswith("pop-") else grp
+            df = pl.read_csv(fname, separator="\t", skip_rows=1, has_header=True)
+            dfs.append(df.with_columns(
+                pl.lit(population).alias("population"),
+                pl.lit(int(rep)).alias("rep"),
+            ).select(["population", "rep"] + df.columns))
+        out_df = pl.concat(dfs).sort(["population", "rep", "Generation"])
+        print(out_df.group_by("population").len().sort("population"))
+        out_df.write_csv(output[0], separator="\t")
 
 ## PYRHO
 
@@ -805,6 +1121,73 @@ rule pyrho_optimize:
         blockpenalty = "50"
         shell("pyrho optimize --vcffile {input.bcf} --windowsize {windowsize} --blockpenalty {blockpenalty} --tablefile {input.lookup} --ploidy 2 --outfile {output} --numthreads {resources.threads} --logfile -") # ploidy 2 means unphased
 
+## pyrho maps for moments
+rule run_pyrho_crossovers_nb:
+    output: f"{out_path}/refpanel/pyrho/cluster-0_{config['name']}_pyrho-estimates.tsv"
+    run:
+        file = tempfile.NamedTemporaryFile(suffix=".ipynb")
+        shell(f"papermill scripts/compare_pyrho_crossovers.ipynb {file.name}")
+        file.close()
+
+rule split_pyrho_estimates:
+    input: f"{out_path}/refpanel/pyrho/cluster-0_{config['name']}_pyrho-estimates.tsv"
+    output: [f"{out_path}/refpanel/pyrho/bed/cluster-0_{chrom}.bed" for chrom in autosomal_chroms]
+    run:
+        df = (
+            pl.read_csv(input[0], separator="\t", has_header=True,
+                        columns=["chrom", "start", "end", "rate"])
+            .select(["chrom", "start", "end", "rate"])
+            .sort(["chrom", "start"])
+        )
+        for out_file in output:
+            chrom = os.path.basename(out_file).replace("cluster-0_", "").replace(".bed", "")
+            df.filter(pl.col("chrom") == chrom).write_csv(out_file, separator="\t", include_header=False)
+
+rule pyrho_smoothed:
+    input:
+        pyrho=f"{out_path}/refpanel/pyrho/bed/cluster-0_{{chrom}}.bed",
+        genome_size=path_to_chrom_sizes
+    output: f"{out_path}/refpanel/pyrho/smoothed/cluster-0_{{chrom}}_smoothed-{{winsize}}.txt"
+    run:
+        tmp_bed_windows = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'tmp.bed')
+        shell(f"bedtools makewindows -g {input.genome_size} -w {wildcards.winsize} | awk '$1==\"{wildcards.chrom}\"' > {tmp_bed_windows}")
+        shell(f"bedtools map -a {tmp_bed_windows} -b {input.pyrho} -c 4 -o mean | awk '{{{{OFS=\"\\t\"; $4=($4==\".\"?0:$4); print}}}}' > {output[0]}")
+
+rule pyrho_to_moments_map:
+    input:
+        pyrho=f"{out_path}/refpanel/pyrho/smoothed/cluster-0_{{chrom}}_smoothed-10000.txt",
+        sizes=path_to_chrom_sizes
+    output: f"{moments_dir}/rec_map/cluster-0_{{chrom}}.map"
+    wildcard_constraints: win_size="[0-9]+"
+    run:
+        sizes = pl.read_csv(input.sizes, separator="\t", has_header=False,
+                            new_columns=["chrom", "size"])
+        chrom_end = sizes.filter(pl.col("chrom") == wildcards.chrom)["size"][0]
+        df = pl.read_csv(input.pyrho, separator="\t", has_header=False,
+                         new_columns=["chrom", "left_bound", "right_bound", "rate"], infer_schema_length=100_000)
+        # cM per interval using Haldane's mapping function: -50 * ln(1 - 2r)
+        df = df.with_columns(
+            (pl.col("rate") * (pl.col("right_bound") - pl.col("left_bound"))).alias("r")
+        )
+        df = df.with_columns(
+            (-50 * (1 - 2 * pl.col("r")).log(base=math.e)).clip(lower_bound=0.0).alias("cM_inc")
+        )
+        cum_cM = df["cM_inc"].cum_sum()
+        left_cM = cum_cM.shift(1, fill_value=0.0)
+        left_df = pl.DataFrame({"bp": df["left_bound"], "cM": left_cM})
+        right_df = pl.DataFrame({"bp": df["right_bound"], "cM": cum_cM})
+        map_df = (
+            pl.concat([left_df, right_df])
+            .unique(subset=["bp"])
+            .sort("bp")
+        )
+        # Extend to start with rate=0 (cM stays at 0)
+        if map_df["bp"][0] > 0:
+            map_df = pl.concat([pl.DataFrame({"bp": [0], "cM": [0.0]}), map_df])
+        # Extend to end with rate=0 (cM stays at last value)
+        if map_df["bp"][-1] < chrom_end:
+            map_df = pl.concat([map_df, pl.DataFrame({"bp": [chrom_end], "cM": [map_df["cM"][-1]]})])
+        map_df.rename({"bp": "Pos", "cM": "Map(cM)"}).write_csv(output[0], separator="\t", include_header=True)
 
 ## ZARR stuff
 
@@ -1031,3 +1414,168 @@ rule run_fst:
         bed_root = os.path.splitext(input.bed)[0]
         out_root = os.path.splitext(os.path.splitext(output[0])[0])[0]
         shell(f"plink2 --threads 2 --memory 10000 --keep-fam {input.samples_file} --bfile {bed_root} --within {input.clusters} --fst CATPHENO method=hudson --out {out_root}")
+
+# files for momentsLD analyses
+
+def moments_chrom_sizes():
+    # only getting the largest chroms since the smaller ones have too high rec rates
+    return (
+        pl.read_csv(path_to_chrom_sizes, separator="\t", new_columns=["chrom", "size"], has_header=False)
+        .filter(pl.col("chrom").is_in(autosomal_chroms[:18]))
+        .sort("chrom")
+    )
+
+rule get_moments_regions:
+    input: chrom = path_to_chrom_sizes, acc_bed = f"{out_path}/callable/gvcf/high-cov_10.mappable.callable.bed"
+    output: regions = f"{moments_dir}/regions/regions.bed"
+    params: num_windows = lambda w: MOMENTS_WINDOWS[int(w.win_size)], min_cov = 0.7, seed = 42, distal_buffer = 10_000_000
+    wildcard_constraints: win_size="[0-9]+"
+    run:
+        win_size = int(wildcards.win_size)
+        step_size = win_size
+        chrom_df = moments_chrom_sizes()
+        tmp_dir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        tmp_genome = os.path.join(tmp_dir, 'tmp.genome')
+        tmp_core = os.path.join(tmp_dir, 'tmp.core.bed')
+        tmp_windows = os.path.join(tmp_dir, 'tmp.windows.bed')
+        # the callable bed is already in C collation, so it can be streamed as is and -g only has to list all of its chroms in that same order
+        (
+            pl.read_csv(input.chrom, separator="\t", new_columns=["chrom", "size"], has_header=False)
+            .sort("chrom")
+            .write_csv(tmp_genome, separator="\t", include_header=False)
+        )
+        # removing the distal buffer of each chromosome start/end
+        core_df = chrom_df.with_columns(
+            pl.lit(params.distal_buffer, dtype=pl.Int64).alias("start"),
+            (pl.col("size") - params.distal_buffer).alias("end")
+        ).filter(pl.col("end") - pl.col("start") >= win_size).select(["chrom", "start", "end"])
+        core_df.write_csv(tmp_core, separator="\t", include_header=False)
+        # making the windows, dropping the end of chrom wins that are not full size, then getting the coverage at each window and dropping the ones below min cov
+        shell(
+            "bedtools makewindows -b {tmp_core} -w {win_size} -s {step_size} | "
+            "awk '$3 - $2 == {win_size}' | "
+            "bedtools coverage -a stdin -b {input.acc_bed} -g {tmp_genome} -sorted | "
+            "awk '$NF > {params.min_cov}' | cut -f1-3 > {tmp_windows}"
+        )
+        n_available = sum(1 for _ in open(tmp_windows))
+        print(f"[get_moments_regions] win_size={win_size}: {n_available} windows pass min_cov={params.min_cov}; drawing {params.num_windows}", file=sys.stderr)
+        if n_available < params.num_windows:
+            raise ValueError(
+                f"only {n_available} windows of {win_size} bp pass min_cov={params.min_cov}, but {params.num_windows} were requested; "
+                f"lower MOMENTS_WINDOWS[{win_size}], min_cov ({params.min_cov}) or distal_buffer ({params.distal_buffer})"
+            )
+        # drawing the windows, sorted 
+        shell("bedtools sample -i {tmp_windows} -n {params.num_windows} -seed {params.seed} | LC_ALL=C sort -k1,1 -k2,2n > {output.regions}")
+        shutil.rmtree(tmp_dir)
+
+rule split_moments_region:
+    input: f"{moments_dir}/regions/regions.bed"
+    output: f"{moments_dir}/regions/{{num}}.bed"
+    wildcard_constraints: num="[0-9]+", win_size="[0-9]+"
+    run:
+        lines = open(input[0]).readlines()
+        open(output[0], "w").write(lines[int(wildcards.num)])
+
+rule get_moments_regions_cm:
+    input:
+        regions = f"{moments_dir}/regions/regions.bed",
+        maps = [f"{moments_dir}/rec_map/cluster-0_{chrom}.map" for chrom in moments_chrom_sizes()["chrom"]]
+    output:
+        tsv = f"{moments_dir}/regions/regions_cM.tsv",
+        pdf = f"{moments_dir}/regions/regions_cM.pdf"
+    wildcard_constraints: win_size="[0-9]+"
+    run:
+        regions = pl.read_csv(input.regions, separator="\t", has_header=False, new_columns=["chrom", "start", "end"])
+        per_chrom = []
+        for map_file in input.maps:
+            chrom = os.path.basename(map_file).replace("cluster-0_", "").replace(".map", "")
+            sub = regions.filter(pl.col("chrom") == chrom)
+            if sub.is_empty():
+                continue
+            rec_map = pl.read_csv(map_file, separator="\t", has_header=True).rename({"Pos": "bp", "Map(cM)": "cM"})
+            # interpolating the cM values
+            bounds = pl.concat([sub.select(pl.col("start").alias("bp")), sub.select(pl.col("end").alias("bp"))]).unique()
+            # anti join because boundaries can land exactly on a map pos
+            new_bounds = bounds.join(rec_map, on="bp", how="anti").with_columns(pl.lit(None, dtype=pl.Float64).alias("cM"))
+            lookup = pl.concat([rec_map.select(["bp", "cM"]), new_bounds]).sort("bp").with_columns(pl.col("cM").interpolate_by("bp"))
+            per_chrom.append(
+                sub.join(lookup.rename({"bp": "start", "cM": "start_cM"}), on="start")
+                   .join(lookup.rename({"bp": "end", "cM": "end_cM"}), on="end")
+                   .with_columns((pl.col("end_cM") - pl.col("start_cM")).alias("cM"))
+                   .select(["chrom", "start", "end", "cM"])
+            )
+        cm_df = pl.concat(per_chrom).sort(["chrom", "start"])
+        cm = cm_df["cM"]
+        stats = f"min {cm.min():.3f} | 25% {cm.quantile(0.25):.3f} | median {cm.median():.3f} | mean {cm.mean():.3f} | 75% {cm.quantile(0.75):.3f} | max {cm.max():.3f}"
+        print(f"[get_moments_regions_cm] win_size={wildcards.win_size}: {cm_df.height} regions, cM {stats}", file=sys.stderr)
+        cm_df.write_csv(output.tsv, separator="\t")
+        chart = alt.Chart(cm_df).mark_bar().encode(
+            x=alt.X("cM:Q", bin=alt.Bin(maxbins=40), title="Genetic length of region (cM)"),
+            y=alt.Y("count()", title="Number of regions")
+        )
+        title = alt.TitleParams(
+            text=f"{cm_df.height} regions of {int(wildcards.win_size) / 1e6:g} Mb",
+            subtitle=f"cM: {stats}",
+            anchor="start"
+        )
+        chart.properties(width=600, height=400, title=title).save(output.pdf)
+
+rule get_moments_acc_mask:
+    input: acc_bed=f"{out_path}/callable/gvcf/high-cov_10.mappable.callable.bed", region = f"{moments_dir}/regions/{{num}}.bed"
+    output: f"{moments_dir}/acc_mask/{{num}}.bed"
+    wildcard_constraints: num="[0-9]+", win_size="[0-9]+"
+    run:
+        shell("bedtools intersect -a {input.acc_bed} -b {input.region} > {output[0]}")
+
+rule get_moments_popfile:
+    input: meta = "data/meta/recoded_demo.tsv", unrelated_samples = f"{out_path}/refpanel/unrelated-samples_{config['name']}.txt"
+    output: f"{moments_dir}/popfile/CIEA-NEPRC.pop"
+    wildcard_constraints: win_size="[0-9]+"
+    run:
+        ID_COL = "recoded_source"
+        selected_pops = ["CIEA","NEPRC"]
+        meta_df = pl.read_csv(input.meta, separator="\t", has_header=True, infer_schema_length=10000).rename({"id": "sample_name"})
+        samples = pl.read_csv(input.unrelated_samples, separator="\t", has_header=False, new_columns=["sample_name"])
+        samples = samples.join(meta_df, on="sample_name", how="left")
+        samples.filter(pl.col(ID_COL).is_in(selected_pops)).select("sample_name", ID_COL).write_csv(output[0], separator="\t", include_header=False)
+
+rule concat_vcf_for_moments:
+    input: [f"{out_path}/vcfs/{chrom}_{config['name']}_highcov-notchimeric.bcf" for chrom in autosomal_chroms]
+    output:
+        bcf = temp(f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf"),
+        csi = temp(f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf.csi")
+    resources: threads = 4
+    run:
+        shell("bcftools concat --threads {resources.threads} -Ob -o {output.bcf} {input}")
+        shell("bcftools index --threads {resources.threads} -f {output.bcf}")
+
+rule get_moments_vcf:
+    input: vcf = f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf", vcf_idx = f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf.csi", samples = f"{moments_dir}/popfile/CIEA-NEPRC.pop", region = f"{moments_dir}/regions/{{num}}.bed", acc_region = f"{moments_dir}/acc_mask/{{num}}.bed"
+    output: f"{moments_dir}/vcf/CIEA-NEPRC_{{num}}.vcf.gz"
+    wildcard_constraints: num="[0-9]+", win_size="[0-9]+"
+    resources: threads = 2
+    run:
+        tmp_dir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        tmp_samples = os.path.join(tmp_dir, 'tmp.samples')
+        shell("cut -f1 {input.samples} > {tmp_samples}")
+        # Need to subset/trim first to then filter on the subsetted stream
+        shell(
+            "bcftools view --threads {resources.threads} -R {input.acc_region} -S {tmp_samples} -a -Ou {input.vcf} | "
+            "bcftools view --threads {resources.threads} -m 2 -M 2 --min-ac 1 -e 'F_MISSING > 0.2' -Oz -o {output}"
+        )
+        shell("bcftools index -f {output}")
+
+rule get_full_moments_vcf:
+    input: vcf = f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf", vcf_idx = f"{out_path}/vcfs/all_{config['name']}_highcov-notchimeric.tmp.bcf.csi", samples = f"{moments_dir}/popfile/CIEA-NEPRC.pop"
+    output: f"{moments_dir}/vcf/CIEA-NEPRC_all.vcf.gz"
+    wildcard_constraints: win_size="[0-9]+"
+    resources: threads = 2
+    run:
+        tmp_dir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        tmp_samples = os.path.join(tmp_dir, 'tmp.samples')
+        shell("cut -f1 {input.samples} > {tmp_samples}")
+        shell(
+            "bcftools view --threads {resources.threads} -S {tmp_samples} -a -Ou {input.vcf} | "
+            "bcftools view --threads {resources.threads} -m 2 -M 2 --min-ac 1 -e 'F_MISSING > 0.2' -Oz -o {output}"
+        )
+        shell("bcftools index -f {output}")

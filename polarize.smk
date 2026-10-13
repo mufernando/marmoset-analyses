@@ -314,7 +314,10 @@ rule invert_bed:
     run:
         tmp_file = os.path.join(tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp"), 'file.bed')
         out_nogz = output[0].replace(".gz", "")
-        shell(f"awk '{{{{split($4, a, \"[:-]\"); print a[1], a[2], a[3], $1\":\"$2\"-\"$3}}}}' OFS='\t' {input} > {tmp_file}")
+        # halLiftover --bedType 4 carries no strand column; this recovers the orientation of
+        # each ancestral contig from the coordinates so the ancestral base can be complemented
+        # on minus-strand blocks (see scripts/invert_lifted_bed.py)
+        shell(f"python3 scripts/invert_lifted_bed.py {input} {tmp_file}")
         shell(f"sort-bed --tmpdir /mnt/scratch/rodrigmu --max-mem 8G {tmp_file} > {out_nogz}")
         shell(f"bgzip {out_nogz}")
         shell(f"tabix -p bed {output}")
@@ -414,6 +417,7 @@ rule get_annot_counts:
     output: f"output/ancestral/sift/{{chrom}}_{config['name']}_highcov-notchimeric.phased.ancestral_states.sift.allele-counts_pred.tsv"
     run:
         out_root = output[0].replace("pred.tsv", "")
+        # Not polarized: SIFT scores ALT against calJac4, so count ALT dosage to keep score and count coherent.
         shell(f"python scripts/count_alleles_by_annotation.py {input[0]} {out_root} {wildcards.chrom}")
 
 """

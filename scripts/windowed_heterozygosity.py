@@ -49,7 +49,7 @@ def compute_windowed_heterozygosity(vcf_file, chrom, window_size, step_size, out
         windows = [(first_pos, last_pos)]
     else:
         for start in range(first_pos, last_pos + 1, step_size):
-            end = min(start + window_size, last_pos)  # Ensure the last window doesn't exceed end
+            end = min(start + window_size, last_pos)
             windows.append((start, end))
             if end == last_pos:
                 break

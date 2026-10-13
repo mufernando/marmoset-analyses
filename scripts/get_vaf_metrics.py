@@ -13,23 +13,23 @@ def process_samples(vcf_file, vaf_bins):
     for variant in tqdm(vcf, desc="Processing variants"):
         for sample_index, sample_name in enumerate(sample_names):
             gt = variant.genotypes[sample_index]
-            if gt[0] != gt[1] and gt[0] != -1 and gt[1] != -1:  # Check for heterozygous
+            if gt[0] != gt[1] and gt[0] != -1 and gt[1] != -1:
                 ad = variant.format('AD')[sample_index]
                 dp = sum(ad)
                 if dp == 0:
-                    continue  # Avoid division by zero
+                    continue
                 vaf = ad[1] / dp
-                vaf = min(vaf, 0.9999)  # Ensure vaf is within [0, 1)
+                vaf = min(vaf, 0.9999)
                 bin_index = np.digitize(vaf, vaf_bins) - 1
 
-                # Count for all variants
+                # all variants
                 vaf_counts_all[sample_name][bin_index] += 1
 
-                # Count for variants with DP > 5
+                # DP > 5
                 if dp > 5:
                     vaf_counts_dp5[sample_name][bin_index] += 1
 
-                # Count for variants with DP > 10
+                # DP > 10
                 if dp > 10:
                     vaf_counts_dp10[sample_name][bin_index] += 1
 

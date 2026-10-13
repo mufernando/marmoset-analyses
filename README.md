@@ -25,9 +25,10 @@ All workflows are implemented in [Snakemake](https://snakemake.readthedocs.io/) 
 10. [Merged panel analyses](#7-merged-panel-analyses)
 11. [De-novo mutation rates](#8-de-novo-mutation-rates)
 12. [ANGSD analyses](#9-angsd-analyses)
-13. [Scripts](#scripts)
-14. [Jupyter notebooks](#jupyter-notebooks)
-15. [Output directory structure](#output-directory-structure)
+13. [Sample membership table](#10-sample-membership-table)
+14. [Scripts](#scripts)
+15. [Jupyter notebooks](#jupyter-notebooks)
+16. [Output directory structure](#output-directory-structure)
 
 ---
 
@@ -70,7 +71,7 @@ Most tools are installed via conda. Notable used tools include:
 - **Demography:** SMC++ (Docker: `docker://terhorst/smcpp:latest`), GONE, dadi-cli
 - **Recombination:** pyrho
 - **Functional annotation:** SIFT4G
-- **ROH:** GARLIC
+- **ROH:** GARLIC; PLINK `--homozyg` on the reference panel (`reference_panel.smk`, feeds the low-FROH SMC++ groups)
 - **Low-coverage analyses:** ANGSD, PCAngsd, NGSadmix
 - **Other:** igv-reports, bedtools, bedops, samtools
 
@@ -117,6 +118,10 @@ meta.snake ─► process_vcf.smk ─► depth.snake ─► reference_panel.smk 
 
 angsd.smk (independent — requires only BAM/CRAMs and metadata)
 ```
+
+Once the workflows above have run, `scripts/build_sample_membership_table.py` collates their
+sample lists into a single per-individual table — see
+[Sample membership table](#10-sample-membership-table).
 
 ---
 
@@ -207,7 +212,7 @@ Constructs a phased reference panel from high-coverage, non-chimeric samples and
 
 **Demographic history:**
 
-- **SMC++** — piecewise-constant population size history (mutation rate μ = 5 × 10⁻⁹); runs per-population with distinguished lineages via Docker container
+- **SMC++** — piecewise-constant population size history (mutation rate μ = 5 × 10⁻⁹); runs per-population with distinguished lineages via Docker container. Groups are `cluster-N` (PCA cluster ∩ unrelated), `pop-NAME` (`recoded_source` ∩ unrelated), `lowrohNNN-cluster-N` (a PCA cluster restricted to FROH < NNN/1000), `noTYPE-cluster-N` (a `sample_type` excluded), and `nosingM-cluster-N` (samples above M x the cluster's median singleton count dropped; these inflate the recent-epoch Ne). Each group uses the 5 highest-depth samples as distinguished lineages over chr1–chr5
 - **GONE** — linkage-disequilibrium-based effective population size estimation
 - **dadi** — demographic model fitting via the site frequency spectrum (requires separate `dadi-cli-cpu` conda environment)
 
@@ -273,7 +278,8 @@ Imputes genotypes for low-coverage samples using **GLIMPSE v1.1.1** and evaluate
 
 All GLIMPSE tools run inside the `glimpse.sif` Singularity container.
 
-**Outputs:** `output/glimpse/` (imputed VCFs per chromosome, concordance results, concordance plots)
+**Outputs:** `output/glimpse/` (imputed VCFs per chromosome, concordance results, concordance plots,
+`imputed_samples_{name}.txt` — the imputed sample list, consumed by the [sample membership table](#10-sample-membership-table))
 
 ```bash
 snakemake -c 10 --snakefile glimpse.smk --configfile config/mcc_838_fixed.yaml --printshellcmds --keep-going --rerun-incomplete --use-singularity --singularity-args "\"-B /mnt/scratch/rodrigmu/marmoset-analyses\""
@@ -344,13 +350,14 @@ Identifies de novo mutations (DNMs) in validated trios using a multi-method appr
 **Phasing & validation:**
 
 - **Read-backed phasing** — assigns parent-of-origin to each DNM using nearby phased heterozygous sites and read-pair information (`scripts/phase_my_denovos.py`)
+- **POOHA phasing** — a second, independent parent-of-origin call per DNM, run on a ±5 kb window of the trio callset around each DNM and joined back onto the DNM set (`scripts/pooha.py`, after [POOHA](https://github.com/besenbacher/POOHA)). Reported as `P`/`M`/`U` so it can be compared against the `scripts/phase_my_denovos.py` calls.
 - **IGV reports** — generates interactive IGV HTML reports for visual inspection of candidate DNMs
 
 **False negative rate:**
 
 - Estimates FNR by computing the expected number of heterozygous sites in the proband that are missed by the callability and quality filters
 
-**Outputs:** `output/dnms/` (filtered DNM VCFs per trio/method, phased DNMs, IGV reports, FNR estimates, callability coverage)
+**Outputs:** `output/dnms/` (filtered DNM VCFs per trio/method, phased DNMs from both phasers — `phased_dnms_*.tsv` and `pooha_dnms_*.tsv`, IGV reports, FNR estimates, callability coverage)
 
 ```bash
 snakemake -c 28 --snakefile dnm.smk --configfile config/mcc_838_fixed.yaml --printshellcmds --keep-going --rerun-incomplete
@@ -385,6 +392,69 @@ snakemake -c 10 --snakefile angsd.smk --printshellcmds --rerun-incomplete --keep
 
 ---
 
+## 10. Sample membership table
+
+Collates every sample list scattered across `output/` into one per-individual table, so that
+"which animals went into analysis X?" can be answered from a single file. The script computes
+nothing itself — it only reads lists that the workflows above have already written — so it is
+run last.
+
+**Universe:** the MCC_838 joint-call samples, plus Joanna's Brazil samples
+(`data/meta/joanna_metadata.tsv`), plus the two T2T assembly individuals (Baguette, Maisie).
+Sample IDs are normalised before matching: `NEX1_` → `NEX1-`, and 4-digit MCC IDs are
+zero-padded to 5 digits so the bare `MCC1199` in the MCC_838 VCF header collapses onto the
+canonical `MCC01199`.
+
+**Inputs** (one column per sample set):
+
+| Column(s) | Source file | Written by |
+|-----------|-------------|------------|
+| `in_mcc838_vcf` | `output/vcfs/samples_{name}.tsv` | `process_vcf.smk` |
+| `high_coverage`, `low_coverage` | `output/mosdepth/{high,low}_coverage_samples_{name}.txt` | `depth.snake:define_low_coverage_samples` |
+| `ref_panel` | `output/ssets/highcov_notchimeric_samples_{name}.txt` | `reference_panel.smk:get_highcov_notchimeric_samples` |
+| `unrelated_highcov`, `pca_downsampled` | `output/refpanel/{unrelated,downsampled}-samples_{name}.txt` | `reference_panel.smk` |
+| `smc_cluster`, `smc_gone_pop` | `output/refpanel/smc/{cluster,pop}-*_samples_{name}.txt` | `reference_panel.smk` |
+| `smc_lowroh` | `output/refpanel/smc/lowroh*-cluster-*_samples_{name}.txt` | `reference_panel.smk:set_for_smcpp_lowroh` |
+| `smc_nosing` | `output/refpanel/smc/nosing*-cluster-*_samples_{name}.txt` | `reference_panel.smk:set_for_smcpp_nosing` |
+| `dadi_pairs` | `output/refpanel/dadi/*--*_{name}_samples.txt` | `reference_panel.smk` |
+| `moments_CIEA_NEPRC`, `moments_pop` | `output/moments/win-4000000/popfile/CIEA-NEPRC.pop` | `reference_panel.smk` |
+| `angsd`, `angsd_pop` | `output/angsd_newest/bam/*_list.txt` | `angsd.smk` |
+| `imputation_test` | `output/refpanel/imputation_test_samples.txt` | `glimpse.smk` |
+| `glimpse_imputed` | `output/glimpse/imputed_samples_{name}.txt` | `glimpse.smk:get_imputed_samples` |
+| `trio_samples`, `outgroup_highcov`, `chimeric_highcov` | `output/ssets/{trio,sister-species,chimeric_highcov}_samples_{name}.txt` | `analyses.smk` |
+| `chimeric`, `samn_external` | `output/ssets/{chimeric,samn}_samples_{name}.txt` | `analyses.smk` |
+| `panel_t2t`, `panel_joanna2` | `output/{mcc-refpanel-and-t2t,mcc-refpanel-and-joanna2}/vcfs/samples_*.tsv` | `reference_panel.smk` |
+| `dnm_proband`, `dnm_parent` | `output/meta/dnm_good_trios.tsv` | `dnms_v2.ipynb` (manual) |
+| `dnm_proband_ultima`, `dnm_parent_ultima` | `output/meta/dnm_good_trios_ultima.tsv` | `dnms_v2.ipynb` (manual) |
+| `cohort`, `species`, `source`, `alt_id` | `data/meta/recoded_demo.tsv`, `data/meta/joanna_metadata.tsv` | `meta.snake` |
+
+**Manual prerequisite:** the DNM columns come from the QC-passing trio lists, which are *not*
+produced by `dnm.smk`. Run the **"Persist the QC-passing trios"** cell of the root-level
+`dnms_v2.ipynb` first; it writes `output/meta/dnm_good_trios{,_ultima}.tsv` along with
+`.provenance.txt` files recording the `METHOD` and `FILTRATION` that produced them. Rerun that
+cell after changing either setting.
+
+**Outputs:** `output/meta/sample_membership_table.tsv` (one row per individual, boolean flag or
+label per analysis). The companion `output/meta/sample_sets_to_analyses.tsv` is a hand-maintained
+reference mapping each sample set to the rule that defines it and the analyses that consume it;
+no script reads or writes it.
+
+```bash
+python scripts/build_sample_membership_table.py
+```
+
+**Caveats:**
+
+- Missing input files are treated as empty sets rather than errors, so running against a
+  partially built `output/` silently yields false negatives. Only `recoded_demo.tsv`,
+  `joanna_metadata.tsv` and `dnm_good_trios.tsv` fail loudly.
+- `glimpse_imputed` counts every sample GLIMPSE imputed (555), which is **not** the same as the
+  `low_coverage` column (97). `depth.snake` defines low coverage from mosdepth, whereas
+  `glimpse.smk` imputes everything that is not high-coverage, plus the three downsampled
+  `imputation_test` individuals. All 97 mosdepth low-coverage samples are among the 555.
+
+---
+
 ## Scripts
 
 Helper scripts used by the Snakemake workflows, located in `scripts/`.
@@ -395,6 +465,7 @@ Helper scripts used by the Snakemake workflows, located in `scripts/`.
 |--------|-------------|
 | `add_ancestral_states.py` | Annotates a VCF with ancestral allele (AA) states from an ancestral FASTA |
 | `annotate_with_ab.py` | Computes allele balance (Phred-scaled beta-binomial p-value) and flags extreme AB sites |
+| `build_sample_membership_table.py` | Collates all per-analysis sample lists into `output/meta/sample_membership_table.tsv` (run last; see [Sample membership table](#10-sample-membership-table)) |
 | `count_alleles_by_annotation.py` | Counts per-sample alleles stratified by SIFT annotation (parallel with Ray) |
 | `discard_snp_clusters.py` | Removes clustered SNPs within a configurable distance (default 10 bp) |
 | `get_vaf_metrics.py` | Computes per-sample VAF distributions at het sites, binned in 0.1 increments |

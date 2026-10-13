@@ -32,10 +32,11 @@ all_chroms = chrom_sizes["chromosome"].to_list()
 
 phased_out = [f"{out_path}/glimpse/{chrom}_{config['name']}.imputed.vcf.gz" for chrom in autosomal_chroms] # .phased samples phasing, but we will do phasing later with SHAPETI5
 concordance_out = ["output/glimpse/concordance_plots.done"]
+samples_out = [f"{out_path}/glimpse/imputed_samples_{config['name']}.txt"]
 
 
 rule all:
-    input: phased_out, concordance_out
+    input: phased_out, concordance_out, samples_out
 
 rule get_test_individuals:
     input: ibis = "output/refpanel/ibis/kinship_coefficients_mcc-838-fixed.coef", meta = "output/refpanel/imputation_test_samples.txt"
@@ -207,6 +208,16 @@ rule ligate_glimpse_chunks:
         GLIMPSE_ligate_v1.1.1 --input files-to-ligate_{wildcards.chrom}_{params.name}.txt --output {output}
         bcftools index -f {output}
         rm files-to-ligate_{wildcards.chrom}_{params.name}.txt
+        """
+
+# The imputed sample set is identical on every chromosome, so one VCF is enough.
+# scripts/build_sample_membership_table.py reads this list for its glimpse_imputed column.
+rule get_imputed_samples:
+    input: f"{out_path}/glimpse/{autosomal_chroms[0]}_{config['name']}.imputed.vcf.gz"
+    output: f"{out_path}/glimpse/imputed_samples_{config['name']}.txt"
+    shell:
+        """
+        bcftools query -l {input} > {output}
         """
 
 rule glimpse_phase:

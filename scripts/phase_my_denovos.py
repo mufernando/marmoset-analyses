@@ -56,8 +56,8 @@ def phase_my_dnm(vcf_ids,pos,chrom,ref,alt,vcfs,idcram,window = 1_000):
                     #create list of info to return
                     info = np.array([str(record.POS), record.REF, record.ALT[0], str(read_phase[0])+"|"+ str(read_phase[1]),myphase])
                     if allinfo.size != 0:
-                        wcomma = np.core.defchararray.add(allinfo,np.full(len(allinfo),','))
-                        allinfo = np.core.defchararray.add(wcomma,info)
+                        wcomma = np.char.add(allinfo,np.full(len(allinfo),','))
+                        allinfo = np.char.add(wcomma,info)
                     else:
                         allinfo = info  
     return(allinfo)
@@ -107,16 +107,17 @@ def get_gt_phase(record,vcfs,vcf_ids):
     father_record = get_variant_fromvcf(record.CHROM,record.POS,vcfs[1],vcf_ids[1])
     mother_record = get_variant_fromvcf(record.CHROM,record.POS,vcfs[2],vcf_ids[2])
     if father_record is not None and mother_record is not None:
-        father_gt = father_record.genotypes[0]
-        mother_gt = mother_record.genotypes[0]
-        if father_gt[0] == father_gt[1] == 1:
-            phase = "F"
-        elif mother_gt[0] == mother_gt[1] == 1:
-            phase = "M" 
-        elif father_gt[0] != father_gt[1] and mother_gt[0] == mother_gt[1] == 0:
-            phase = "F"
-        elif mother_gt[0] != mother_gt[1] and father_gt[0] == father_gt[1] == 0:
-            phase = "M"
+        father_gt = father_record.genotypes[0][:2]
+        mother_gt = mother_record.genotypes[0][:2]
+        if all(allele in (0,1) for allele in father_gt + mother_gt):
+            #the child is het here, so one parent transmitted ALT and the other REF
+            father_alt = 1 in father_gt and 0 in mother_gt
+            mother_alt = 1 in mother_gt and 0 in father_gt
+            #only informative if exactly one of the two transmissions is possible
+            if father_alt and not mother_alt:
+                phase = "F"
+            elif mother_alt and not father_alt:
+                phase = "M"
     return(phase)
 
 def read_pair_generator(bam,chrom,start,stop):
@@ -188,7 +189,7 @@ def count_phases(coms, dnm_ref,dnm_alt,var_ref,var_alt):
     aa = coms.count(dnm_alt+var_alt)
     ar = coms.count(dnm_alt+var_ref)
     same = rr +aa
-    diff = ar + ar
+    diff = ar + ra
     return([same,diff])
            
 def get_read_phase(idcram,chrom,dnm_pos,dnm_ref,dnm_alt,var_pos,var_ref,var_alt):

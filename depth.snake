@@ -75,7 +75,7 @@ rule all:
         #mosdepth_outs,
         #out_mosdepth_summaries,
         out_ind_gvcf_callable_coverage,
-        #out_intersect_callable_mappable,
+        out_intersect_callable_mappable,
         #out_low_cov
 
 ## Processing of original VCF and B/CRAM files
@@ -163,8 +163,8 @@ rule callable_from_gvcf:
     wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+", bound="5|10|15"
     run:
         dp_lower_bound = int(wildcards.bound)
-        file1 = tempfile.NamedTemporaryFile(suffix=".vcf", dir="/home/groups/WallLab/rodrigmu")
-        file2 = tempfile.NamedTemporaryFile(suffix=".bed", dir="/home/groups/WallLab/rodrigmu")
+        file1 = tempfile.NamedTemporaryFile(suffix=".vcf", dir="/mnt/scratch/rodrigmu/tmp")
+        file2 = tempfile.NamedTemporaryFile(suffix=".bed", dir="/mnt/scratch/rodrigmu/tmp")
         mdepth = pl.read_csv(f"{out_path}/mosdepth/all_summary_{config['name']}.tsv", has_header=False, separator="\t")
         mean_depth = mdepth.filter(
         (pl.col("column_1") == "total") & (pl.col("column_7")==wildcards.mcc_id)
@@ -193,7 +193,7 @@ checkpoint create_chunks:
 ## Multi-intersection of callability masks
 rule chunk_callable:
     input: f"{out_path}/callable/{{kind}}/{{mcc_id}}_{{bound}}.callable.bed", f"{chunk_out_path}.make_chunks"
-    output: f"{out_path}/callable/{{kind}}/{{mcc_id}}_{{bound}}.{{chunk}}.callable.bed"
+    output: temp(f"{out_path}/callable/{{kind}}/{{mcc_id}}_{{bound}}.{{chunk}}.callable.bed")
     wildcard_constraints: mcc_id="(?:MCC|SAMN)[0-9]+", bound="5|10|15"
     run:
         print(f"bedtools intersect -a {input[0]} -b {chunk_out_path}{wildcards.chunk}.bed > {output}")

@@ -48,19 +48,27 @@ parser.add_argument('--output_variants', choices=['all_het', 'all_mut', 'germlin
                          '"somatic": variants where child contains allele not present in either parent and the allele ballance of the new allele is less than 0.3.\n' 
                          '"all_mut": all mutations (germline and somatic). \n'
                          '(default=all_mut)', default='all_mut')
+parser.add_argument('--reference',
+                    default=None, action='store', type=str,
+                    help='Reference fasta used to decode the reads. Only needed for CRAM '
+                         'files whose header does not point at a readable reference.')
 
 args = parser.parse_args()
 
-if args.region == "":
-    reader = cyvcf2.VCF(args.vcf)
-elif ':' in args.region:
-    chrom = args.region.split(":")[0]
-    pos1, pos2 = (int(x) for x in args.region.split(":")[1].split('-'))
-    reader = cyvcf2.VCF(args.vcf)(args.region)
-else:
-    reader = cyvcf2.VCF(args.vcf)(args.region)
+# the sample list lives on the VCF object; restricting to a region turns it into a plain
+# iterator, so grab the samples (and the three indices we need) before that happens
+vcf_reader = cyvcf2.VCF(args.vcf)
+samples = vcf_reader.samples
+reader = vcf_reader if args.region == "" else vcf_reader(args.region)
 
-bamfile = pysam.Samfile(args.child_bam, 'rb')
+father_idx = samples.index(args.father)
+mother_idx = samples.index(args.mother)
+child_idx = samples.index(args.child)
+
+if args.reference is None:
+    bamfile = pysam.Samfile(args.child_bam, 'rb')
+else:
+    bamfile = pysam.Samfile(args.child_bam, 'rb', reference_filename=args.reference)
 
 def get_pileup_column(site):
     '''Extract a specific column of the alignment and get
@@ -98,6 +106,16 @@ def get_pileup_column(site):
                              read.indel == len(site[3]) - reflen) and
                             read.alignment.mapping_quality > 0)
     return {}
+
+def alleles(gt_idx, record):
+    # The two called bases for the sample at gt_idx. record.genotypes holds allele
+    # indices ([a1, a2, phased]); a missing allele (-1) comes back as None.
+    def base(a):
+        if a < 0:
+            return None
+        return record.REF if a == 0 else record.ALT[a-1]
+    gt = record.genotypes[gt_idx]
+    return [base(gt[0]), base(gt[1])]
 
 def LGQ(gt_idx, record):
     # Get PL field for the sample at gt_idx
@@ -149,44 +167,43 @@ def get_obvious_PoO():
                 call_qual = {}
                 n_som = 0
                 n_germ = 0
-            gt_father = record.gt_types[record.samples.index(args.father)]
-            gt_mother = record.gt_types[record.samples.index(args.mother)]
-            gt_child = record.gt_types[record.samples.index(args.child)]
+            gt_father = record.gt_types[father_idx]
+            gt_mother = record.gt_types[mother_idx]
+            gt_child = record.gt_types[child_idx]
             if gt_child != 1:
                 continue
-            father_alleles = [record.REF if record.gt_bases[record.samples.index(args.father)][0] == '0' else record.ALT[0],
-                            record.REF if record.gt_bases[record.samples.index(args.father)][2] == '0' else record.ALT[0]]
-            mother_alleles = [record.REF if record.gt_bases[record.samples.index(args.mother)][0] == '0' else record.ALT[0],
-                            record.REF if record.gt_bases[record.samples.index(args.mother)][2] == '0' else record.ALT[0]]
-            child_a1 = record.REF if record.gt_bases[record.samples.index(args.child)][0] == '0' else record.ALT[0]
-            child_a2 = record.REF if record.gt_bases[record.samples.index(args.child)][2] == '0' else record.ALT[0]
+            father_alleles = alleles(father_idx, record)
+            mother_alleles = alleles(mother_idx, record)
+            child_a1, child_a2 = alleles(child_idx, record)
+            if child_a1 is None or child_a2 is None:
+                continue
             if (not len(record.REF) == 1 or not len(record.ALT[0]) == 1) and len(child_a1) == len(child_a2) and len(child_a1) != 1:
                 continue
 
             var = (record.CHROM, record.POS, child_a1,
                    child_a2, len(record.REF))
 
-            if LGQ(record.samples.index(args.child), record) < args.min_child_GQ:
+            if LGQ(child_idx, record) < args.min_child_GQ:
                 continue
 
-            qual = trio_qual(LGQ(record.samples.index(args.father), record), LGQ(record.samples.index(args.mother), record), LGQ(record.samples.index(args.child), record))
+            qual = trio_qual(LGQ(father_idx, record), LGQ(mother_idx, record), LGQ(child_idx, record))
             qual = qual + (1.0-qual)*0.5
-            if min(LGQ(record.samples.index(args.father), record), LGQ(record.samples.index(args.mother), record)) < args.min_parents_GQ or qual < 0.55:
+            if min(LGQ(father_idx, record), LGQ(mother_idx, record)) < args.min_parents_GQ or qual < 0.55:
                 unassigned_hets.append(var)
                 call_qual[var] = ('low_parent_GQ', qual)
                 continue
 
             if not ((child_a1 in father_alleles and child_a2 in mother_alleles) or
                     (child_a2 in father_alleles and child_a1 in mother_alleles)):
-                if LGQ(record.samples.index(args.father), record) == 0 and LGQ(record.samples.index(args.mother), record) == 0:
-                    if VAF(record.samples.index(args.child), record) < 0.3:
+                if LGQ(father_idx, record) == 0 and LGQ(mother_idx, record) == 0:
+                    if VAF(child_idx, record) < 0.3:
                         call_qual[var] = ('ref_somatic', qual)
                         n_som += 1
                     else:
                         call_qual[var] = ('ref_denovo', qual)
                         n_germ += 1
                 else:
-                    if VAF(record.samples.index(args.child), record) > 0.7:
+                    if VAF(child_idx, record) > 0.7:
                         call_qual[var] = ('alt_somatic', qual)
                         n_som += 1
                     else:
@@ -217,13 +234,11 @@ def get_obvious_PoO():
                 PoO[var] =  ('U', 'unassigned', 0.0, 0, 0, 0, 0)
             last_chrom = record.CHROM
             last_pos = record.POS
-        except AttributeError:
-            # if args.verbose:
-            #    print "Unexpected error:", sys.exc_info()
-            continue
-        except TypeError:
-            # if args.verbose:
-            #    print "Unexpected error:", sys.exc_info()
+        except (AttributeError, TypeError) as e:
+            # skip malformed records, but log them so they don't vanish silently
+            if args.verbose:
+                print("Skipping", record.CHROM, record.POS, "-",
+                      type(e).__name__, e, file=sys.stderr)
             continue
     if (len(assigned_hets) + len(unassigned_hets)) > 0:
         if args.verbose:
