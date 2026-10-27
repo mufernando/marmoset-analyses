@@ -268,7 +268,7 @@ rule plot_glimpse_concordance:
     output: f"{out_path}/glimpse/concordance/{{individual}}_{{chrom}}_{config['name']}.rsquare.grp.pdf"
     shell:
         """
-        python scripts/plot_glimpse_concordance.py {input} {output}
+        python scripts/plot_glimpse_concordance.py -i {input} -o {output}
         """
 
 def get_concordance_plot_outputs(wildcards):
