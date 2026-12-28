@@ -50,6 +50,8 @@ dependencies:
   - r-devtools
   - r-ape
   - r-pracma
+  - r-survival
+  - rpy2
   - statsmodels
   - orange3
   - igv-reports

@@ -55,8 +55,12 @@ kuhli_acc_mask = [f"{out_path}/mergedpanel/zarr/kuhli_callable_{config['name']}.
 out_allel = [f"{out_path}/mergedpanel/allel/{chrom}_{config['name']}.ipynb" for chrom in autosomal_chroms]
 out_bedgraph = [f"{out_path}/tracks/{chrom}_cluster0_pi.bedGraph" for chrom in autosomal_chroms]
 
+# Define high-impact mutation carrier output
+high_impact_tsv = "data/meta/high_impact_mutations.tsv"
+high_impact_out = [f"{out_path}/high_impact/{t}_{config['name']}.tsv" for t in ["variants", "high_impact_mutations_filters"]]
+
 rule all:
-    input: merged_out, ibis_out, king_out, pca_out, pca_plots_out, garlic_out, ibis_ped_out, fst_out, zarr_out, kuhli_acc_mask, out_allel, out_bedgraph #haplonet_out, haplonet_pca_plot
+    input: merged_out, ibis_out, king_out, pca_out, pca_plots_out, garlic_out, ibis_ped_out, fst_out, zarr_out, kuhli_acc_mask, out_allel, out_bedgraph, high_impact_out #haplonet_out, haplonet_pca_plot
 
 
 ## Indexing B/VCFs
@@ -394,6 +398,132 @@ rule make_bedgraphs:
     run:
         temp_ipynb = tempfile.NamedTemporaryFile()
         shell(f"papermill scripts/make_bedgraph_from_stats.ipynb {temp_ipynb.name} -p path_div {input.div} -p path_dxy {input.dxy} -p path_clr {input.clr} -p path_pi_out {output['bedgraph']}")
+
+
+## High-impact mutations carried per animal
+
+rule get_high_impact_genotypes:
+    input:
+        vcf = ancient(config["processed_filtered_vcf_path"]),
+        tsv = high_impact_tsv,
+        ref = "data/ref/calJac4.fa",
+    output: f"{out_path}/high_impact/genotypes_{config['name']}.tsv.gz"
+    run:
+        tmp_dir = tempfile.mkdtemp(dir="/mnt/scratch/rodrigmu/tmp")
+        regions, ids = f"{tmp_dir}/regions.tsv", f"{tmp_dir}/ids.txt"
+        hi = pl.read_csv(input.tsv, separator="\t", infer_schema_length=0)
+        hi.select("Chrom", "Position").unique().write_csv(regions, separator="\t", include_header=False)
+        hi.select(pl.concat_str(["Chrom", "Position", "REF", "ALT"], separator=":")).write_csv(ids, include_header=False)
+        # drop INFO (malformed Number=A ExcHet breaks norm), split multiallelics and left-align/trim
+        # so alleles match the table, then keep only the listed alleles
+        pipeline = " | ".join([
+            f"bcftools view -R {regions} --regions-overlap pos -Ou {input.vcf}",
+            "bcftools annotate -x INFO -Ou",
+            f"bcftools norm -m-any -f {input.ref} -Ou",
+            "bcftools annotate --set-id '%CHROM:%POS:%REF:%ALT' -Ou",
+            f"bcftools view -i 'ID=@{ids}' -Ou",
+            "bcftools query -f '%ID[\\t%GT]\\n'",
+        ])
+        header = f"printf 'ID\\t'; bcftools query -l {input.vcf} | paste -sd '\\t'"
+        shell(f"({header}; {pipeline}) | gzip -c > {output}")
+        shell(f"rm -rf {tmp_dir}")
+
+rule annotate_high_impact_variants:
+    input: high_impact_tsv
+    output: f"{out_path}/high_impact/high_impact_mutations_filters_{config['name']}.tsv"
+    run:
+        # the input table plus one column per filter step:
+        #   pLoF: stop-gained, frameshift, canonical splice donor/acceptor (start/stop-lost and in-frame are not)
+        #   last_exon: a stop-gained/frameshift variant in the transcript's last exon (Exon "k/n" with k = n), which
+        consequence = pl.col("Mutation Type")
+        exon = pl.col("Exon").str.split("/")
+        out = (
+            pl.read_csv(input[0], separator="\t", infer_schema_length=0)
+            .with_columns(pLoF=consequence.str.contains("stop_gained|frameshift_variant|splice_donor_variant|splice_acceptor_variant"),
+                          last_exon=consequence.str.contains("stop_gained|frameshift_variant") & (exon.list.first() == exon.list.last()))
+        )
+        print(f"{out.height} variants: {out['pLoF'].sum()} pLoF, of which {out['last_exon'].sum()} in the last exon")
+        out.write_csv(output[0], separator="\t")
+
+rule tabulate_high_impact_carriers:
+    input:
+        geno = f"{out_path}/high_impact/genotypes_{config['name']}.tsv.gz",
+        variants = f"{out_path}/high_impact/high_impact_mutations_filters_{config['name']}.tsv",
+        seq_stats = "output/joined_type-diversity-roh-depth_metadata.tsv",       # average_depth, is_vaf_outlier
+        clingen = "data/meta/ClinGen_gene_curation_list_GRCh38_20261214.tsv",   # human haploinsufficiency scores
+    output: f"{out_path}/high_impact/variants_{config['name']}.tsv"
+    params:
+        min_depth = 10,   # cohort: MCC animals with mean depth above this, VAF outliers (mixed genomes) excluded
+        rare_af = 0.05,   # rare: cohort AF at most this
+    run:
+        # one row per variant: annotations, filter steps, ClinGen score, OMIM recessive flag, allele and homozygote counts
+        hi = (
+            pl.read_csv(input.variants, separator="\t", infer_schema_length=0)
+            .select(pl.concat_str(["Chrom", "Position", "REF", "ALT"], separator=":").alias("ID"),
+                    pl.col("Highly Impacted Gene").alias("gene"),
+                    pl.col("Mutation Type").alias("mutation_type"),
+                    pl.col("NIMH Trait").alias("nimh_trait"),
+                    pl.col("NIMH Trait").fill_null("").str.contains("NDD").alias("NDD"),
+                    pl.col("Phenotype").alias("omim_phenotype"),
+                    pl.col("pLoF") == "true", pl.col("last_exon") == "true",
+                    pl.col("AC").cast(pl.Int64).alias("table_AC"),
+                    pl.col("# Homozygous").cast(pl.Int64).alias("table_n_hom"))
+            .with_columns(
+                strict_plof=pl.col("pLoF") & ~pl.col("last_exon"),
+                # OMIM recessive disease gene: at least one phenotype entry inherited autosomal recessively, leaving
+                # out non-diseases [..], susceptibilities {..} and provisional ?.. entries
+                omim_recessive=pl.col("omim_phenotype").fill_null("").str.split(";").list.eval(
+                    pl.element().str.contains("Autosomalrecessive") & ~pl.element().str.contains(r"^[\[\{\?]")).list.any(),
+            )
+        )
+        assert hi["ID"].is_unique().all(), "duplicate variants in high-impact table"
+
+        # ClinGen haploinsufficiency score by gene symbol (3 sufficient, 2 some, 1 little, 0 none, 30 recessive, 40 unlikely)
+        clingen = (
+            pl.read_csv(input.clingen, separator="\t", skip_rows=5, infer_schema_length=0)
+            .select(pl.col("#Gene Symbol").alias("gene"),
+                    pl.col("Haploinsufficiency Score").cast(pl.Int64, strict=False).alias("clingen_HI"))
+            .unique("gene")
+        )
+
+        stats = pl.read_csv(input.seq_stats, separator="\t", infer_schema_length=10000)
+        cohort = stats.filter((pl.col("average_depth") > params.min_depth) & ~pl.col("is_vaf_outlier").fill_null(False))["mcc_id"]
+        gt = (
+            pl.read_csv(input.geno, separator="\t", infer_schema_length=0)
+            .unique("ID", keep="first")
+            .unpivot(index="ID", variable_name="sample", value_name="GT")
+            .with_columns(called=~pl.col("GT").str.contains(".", literal=True))
+            .with_columns(dosage=pl.when("called").then(pl.col("GT").str.count_matches("1")),
+                          ploidy=pl.when("called").then(pl.col("GT").str.count_matches("[01]")),
+                          in_cohort=pl.col("sample").str.replace(r"^MCC(\d{4})$", "MCC0$1").is_in(cohort.to_list()))   # VCF: MCC1199
+        )
+
+        # every variant was genotyped, and its AC over all samples matches the table's
+        all_samples = gt.group_by("ID").agg(AC=pl.col("dosage").sum(), n_hom=(pl.col("dosage") == 2).sum())
+        check = hi.join(all_samples, on="ID", how="left")
+        assert check["AC"].null_count() == 0, f"not in the VCF: {check.filter(pl.col('AC').is_null())['ID'].to_list()}"
+        assert (check["AC"] == check["table_AC"]).all(), f"AC differs from the table: {check.filter(pl.col('AC') != pl.col('table_AC'))}"
+        print(f"{(check['n_hom'] != check['table_n_hom']).sum()} variants where the recounted homozygotes (all samples) "
+              f"differ from the table's # Homozygous")
+
+        counts = (
+            gt.filter("in_cohort")
+            .group_by("ID")
+            .agg(cohort_n_called=pl.col("called").sum(), cohort_AC=pl.col("dosage").sum(), cohort_AN=pl.col("ploidy").sum(),
+                 cohort_n_hom=(pl.col("dosage") == 2).sum())
+            .with_columns(cohort_AF=pl.col("cohort_AC") / pl.col("cohort_AN"))
+            .with_columns(rare=pl.col("cohort_AF") <= params.rare_af)
+        )
+        out = (hi.join(clingen, on="gene", how="left").join(all_samples.select("ID", "n_hom"), on="ID", how="left")
+                 .join(counts, on="ID", how="left").sort("ID"))
+        rec = out.filter(pl.col("strict_plof") & pl.col("omim_recessive"))
+        print(f"cohort: {gt.filter('in_cohort')['sample'].n_unique()} animals; {out.height} variants, "
+              f"{out['strict_plof'].sum()} strict pLoF ({out.filter('strict_plof')['rare'].sum()} rare), "
+              f"{out.filter('strict_plof')['clingen_HI'].eq(3).sum()} in ClinGen HI 3 genes, {rec.height} in OMIM recessive "
+              f"disease genes ({rec.filter(pl.col('cohort_n_hom') > 0).height} with a homozygote in the cohort)")
+        out.select("ID", "gene", "mutation_type", "nimh_trait", "NDD", "clingen_HI", "omim_recessive", "omim_phenotype",
+                   "pLoF", "last_exon", "strict_plof", "n_hom", "cohort_n_called", "cohort_AC", "cohort_AN", "cohort_AF",
+                   "cohort_n_hom", "rare").write_csv(output[0], separator="\t")
 
 ## GARLIC ROH
 

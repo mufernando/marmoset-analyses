@@ -12,8 +12,11 @@ genmap = "data/ref/calJac4.sorted_mappability.bg"
 mappable_bed = "data/ref/calJac4.mappable.bed"
 cpg_annotation = "data/ref/cpgIslandExt.bed.gz"
 recoded_demo = "data/meta/recoded_demo.tsv"
+# Bump to pull a fresh snapshot; older dated files are kept
+MCC_PULL_DATE = "20261214"
+mcc_demo_tables = [f"data/meta/mcc_{t}_{MCC_PULL_DATE}.tsv" for t in ["demography", "weights", "departures"]]
 rule all:
-    input: ref_files + mcc_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo], "data/ref/calJac4.ncbiRefSeq.gtf"
+    input: ref_files + mcc_tables + mcc_demo_tables + prime_tables + ped_plot + linked_samples + [sdust, genmap, mappable_bed] + ["data/ref/chroms.bed"], cpg_annotation, [recoded_demo], "data/ref/calJac4.ncbiRefSeq.gtf"
 
 rule get_cpg_annotation:
     output: cpg_annotation
@@ -88,6 +91,12 @@ rule fetch_mcc_tables:
     output: mcc_tables
     shell:
         "Rscript scripts/fetch_mcc_tables.R {output[0]} {output[1]} {output[2]}"
+
+rule fetch_mcc_demography:
+    input: ancient("scripts/fetch_mcc_demography.R")
+    output: mcc_demo_tables
+    shell:
+        "Rscript scripts/fetch_mcc_demography.R {output[0]} {output[1]} {output[2]}"
 
 rule recode_demo_source:
     input: mcc_tables[-1]
