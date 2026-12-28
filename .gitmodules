@@ -1,0 +1,3 @@
+[submodule "admix_modeling"]
+	path = admix_modeling
+	url = git@github.com:nspope/marmoset-introgression.git
