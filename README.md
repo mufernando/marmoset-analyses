@@ -26,9 +26,10 @@ All workflows are implemented in [Snakemake](https://snakemake.readthedocs.io/) 
 11. [De-novo mutation rates](#8-de-novo-mutation-rates)
 12. [ANGSD analyses](#9-angsd-analyses)
 13. [Sample membership table](#10-sample-membership-table)
-14. [Scripts](#scripts)
-15. [Jupyter notebooks](#jupyter-notebooks)
-16. [Output directory structure](#output-directory-structure)
+14. [Admixture history modeling](#11-admixture-history-modeling)
+15. [Scripts](#scripts)
+16. [Jupyter notebooks](#jupyter-notebooks)
+17. [Output directory structure](#output-directory-structure)
 
 ---
 
@@ -36,7 +37,7 @@ All workflows are implemented in [Snakemake](https://snakemake.readthedocs.io/) 
 
 ### Conda environments
 
-The main environment is defined in `environment.yml` (env name: `marmoset`). It includes ~85 dependencies across bioinformatics, data science, and visualization:
+The main environment is defined in `environment.yml` (env name: `marmoset`). It includes ~85 dependencies across bioinformatics, data science, and visualization (including `r-survival` and `rpy2` for Cox survival analyses):
 
 ```bash
 conda env create -f environment.yml
@@ -49,6 +50,17 @@ A separate environment is needed for `dadi` demographic inference:
 conda env create -f dadi_env.yml
 conda activate dadi-cli-cpu
 ```
+
+### Admixture modeling submodule (`pixi`)
+
+The `admix_modeling/` directory is a git submodule (`nspope/marmoset-introgression`) managed with [pixi](https://pixi.sh/). Initialize it when cloning or updating the repository:
+
+```bash
+git submodule update --init
+cd admix_modeling && pixi install
+```
+
+Computing two-locus LD statistics from data and running the simulation check require a CUDA-capable GPU (see [Admixture history modeling](#11-admixture-history-modeling)).
 
 ### Singularity containers
 
@@ -117,6 +129,7 @@ meta.snake ─► process_vcf.smk ─► depth.snake ─► reference_panel.smk 
                                                                                 dnms.ipynb
 
 angsd.smk (independent — requires only BAM/CRAMs and metadata)
+admix_modeling/ (independent pixi submodule — requires wild-panel GLs and colony calls)
 ```
 
 Once the workflows above have run, `scripts/build_sample_membership_table.py` collates their
@@ -136,8 +149,10 @@ Downloads the calJac4 reference genome and annotations from UCSC, computes genom
 - Identifies low-complexity regions with **sdust**
 - Downloads CpG island annotations and ncbiRefSeq GTF from UCSC
 - Fetches MCC colony demographics, genomics datasets, and full demographics via R scripts (`scripts/fetch_mcc_tables.R`, `scripts/fetch_prime_tables.R`)
+- Pulls dated MCC colony snapshots — demographics, full weight histories, and departures (`data/meta/mcc_{demography,weights,departures}_<date>.tsv`, currently `20261214`) — with server-side row-count verification (`scripts/fetch_mcc_demography.R`)
 - Links sample IDs to BAM/CRAM and GVCF file paths
 - Plots pedigree structures via Jupyter notebook
+- Additional tracked metadata and external reference tables live in `data/` and `data/meta/`: curated high-impact variants (`high_impact_mutations.tsv`), ClinGen gene curations (`ClinGen_gene_curation_list_GRCh38_20261214.tsv`), sampling ages (`age_at_sampling.tsv`), marmoset and human genic RVIS tables (`marm_rvis_20261214.tsv`, `human_genic_rvis_subrvis_20261214.tsv`), MIT crossover intervals (`data/MIT_COs_810MCC.tsv`), and Brazil biome/map shapefiles (`Brazil_biomes.*`, `data_0.*`)
 
 **Outputs:** `data/ref/` (reference genome, mappability, CpG, GTF), `data/meta/` (sample tables, pedigrees)
 
@@ -246,6 +261,7 @@ Infers the ancestral allele at each SNP and annotates the VCF for downstream pol
 
 - Downloads the 447-way mammalian Cactus progressive alignment in HAL format
 - Lifts over marmoset SNP coordinates to the reconstructed primate ancestor using `halLiftover` (via `cactus.sif`)
+- Inverts lifted BED intervals back onto reference coordinates and infers each ancestral contig's strand orientation (`+`/`-`/`.`) with `scripts/invert_lifted_bed.py` (`invert_bed`), so ancestral bases on minus-strand contigs are complemented accurately
 - Extracts ancestral sequences from the ancestor genome with `hal2fasta`
 - Annotates the VCF with an `AA` (ancestral allele) INFO field (`scripts/add_ancestral_states.py`)
 
@@ -274,7 +290,7 @@ Imputes genotypes for low-coverage samples using **GLIMPSE v1.1.1** and evaluate
 4. **Chunking** — splits chromosomes into overlapping chunks with `GLIMPSE_chunk`
 5. **Imputation** — runs `GLIMPSE_phase` per chunk using the Eagle-phased reference panel and a generic 1 cM/Mb genetic map
 6. **Ligation** — joins imputed chunks with `GLIMPSE_ligate` and samples haplotypes with `GLIMPSE_sample`
-7. **Concordance** — evaluates imputation accuracy (r² vs. MAF) against the full-coverage truth set using `GLIMPSE_concordance`; plots results via `scripts/plot_glimpse_concordance.py`
+7. **Concordance** — evaluates imputation accuracy (r² vs. MAF) against the full-coverage truth set using `GLIMPSE_concordance`; plots results via `scripts/plot_glimpse_concordance.py` (`-i`/`-o`/`-l`, with `--combine` to draw multiple concordance curves as stacked panels in a single figure)
 
 All GLIMPSE tools run inside the `glimpse.sif` Singularity container.
 
@@ -316,7 +332,13 @@ Merges the phased reference panel with GLIMPSE-imputed low-coverage samples, tri
 
 - Converts per-chromosome VCFs to **Zarr** format via `vcf2zarr` for efficient array-based computation
 
-**Outputs:** `output/mergedpanel/` (merged VCFs, plink files, IBIS/KING results, PCA, FST, GARLIC ROH, diversity stats, bedGraphs, Zarr arrays)
+**High-impact / pLoF variants:**
+
+- **Genotype extraction** (`get_high_impact_genotypes`) — extracts and normalizes (`bcftools norm -m-any`) per-sample genotypes at `data/meta/high_impact_mutations.tsv` loci from the processed filtered VCF
+- **pLoF filtering** (`annotate_high_impact_variants`) — flags canonical predicted loss-of-function variants (`pLoF`: stop-gained, frameshift, canonical splice donor/acceptor) and stop-gained/frameshift variants in the transcript's last exon (`last_exon`)
+- **Carrier tabulation** (`tabulate_high_impact_carriers`) — joins ClinGen haploinsufficiency scores (`ClinGen_gene_curation_list_GRCh38_20261214.tsv`), OMIM recessive disease annotations, and sequencing QC stats (`average_depth > 10`, non-VAF-outlier cohort) to compute per-variant `strict_plof`, `rare` (cohort AF ≤ 5%), and cohort allele/homozygote counts (consumed by `scripts/compare_plof_phenotypes.ipynb`)
+
+**Outputs:** `output/mergedpanel/` (merged VCFs, plink files, IBIS/KING results, PCA, FST, GARLIC ROH, diversity stats, bedGraphs, Zarr arrays), `output/high_impact/` (`genotypes_{name}.tsv.gz`, `high_impact_mutations_filters_{name}.tsv`, `variants_{name}.tsv`)
 
 ```bash
 snakemake -c 6 --snakefile analyses.smk --configfile config/mcc_838_fixed.yaml --printshellcmds --keep-going --rerun-incomplete
@@ -379,12 +401,13 @@ Genotype-likelihood-based analyses for low-coverage Brazil samples combined with
   - **fastmixture** — fast admixture analysis from raw SNP calls
   - **NGSadmix** — unsupervised admixture estimation from genotype likelihoods
   - **PCAngsd** — PCA from genotype likelihoods (no genotype calling required)
-- **Differentiation:**
+- **Differentiation & introgression:**
   - Per-population site allele frequency (SAF) estimation with ANGSD
   - 2D site frequency spectrum estimation with `realSFS`
   - Pairwise **FST** between populations using `realSFS fst`
+  - **D-statistics (ABBA-BABA)** — runs `angsd -doAbbababa2` per chromosome (`dstat_chrom`), concatenates autosomes (`dstat_concat`), and computes observed and transition-removed D-statistics via `scripts/estAvgError.R` (`dstat_dstat`)
 
-**Outputs:** `output/angsd_newest/` (genotype likelihoods, plink files, fastmixture/NGSadmix results, PCA, SAF, 2D SFS, pairwise FST)
+**Outputs:** `output/angsd_newest/` (genotype likelihoods, plink files, fastmixture/NGSadmix results, PCA, SAF, 2D SFS, pairwise FST, `dstat/` ABBA-BABA results)
 
 ```bash
 snakemake -c 10 --snakefile angsd.smk --printshellcmds --rerun-incomplete --keep-going
@@ -453,6 +476,33 @@ python scripts/build_sample_membership_table.py
   `glimpse.smk` imputes everything that is not high-coverage, plus the three downsampled
   `imputation_test` individuals. All 97 mosdepth low-coverage samples are among the 555.
 
+Two companion scripts generate focused tables for subsets of the dataset:
+
+- `python scripts/build_lowcov_sample_table.py` → `output/meta/lowcov_samples_table.{tsv,md}` (low-coverage NEX/Brazil metadata, mean depths, and analysis membership)
+- `python scripts/build_samn_sample_table.py` → `output/meta/samn_samples_table.{tsv,md}` (the 5 public NCBI BioSample `SAMN` WGS samples: SRA accessions, species, depth, trio role, and panel membership)
+
+---
+
+## 11. Admixture history modeling
+
+The `admix_modeling/` git submodule (`nspope/marmoset-introgression`) runs a standalone linkage-disequilibrium demographic analysis modeling the founding of the CIEA and NEPRC captive colonies from wild *Callithrix* populations.
+
+**Key steps:**
+
+- **Model fitting & introgression testing** — fits an admixture graph (two-locus LD statistics via `moments.LD`) to wild-panel genotype likelihoods and colony genotype calls, testing whether *C. penicillata* contributed to either colony's founding via profile likelihoods and likelihood-ratio tests (`pixi run workflow`)
+- **Simulation validation** — simulates the fitted demographic model under `msprime` and compares observed LD statistics against `moments.LD` expectations (`pixi run validation`)
+
+**Outputs:** `admix_modeling/results/dstats/` (including paper figures, tables, fitted model files, and typeset supplement under `results/dstats/paper/`) and `admix_modeling/results/validation-genome/`.
+
+```bash
+cd admix_modeling
+pixi install
+pixi run workflow
+pixi run validation
+```
+
+See [admix_modeling/README.md](admix_modeling/README.md) for input configuration, runtime, and GPU requirements.
+
 ---
 
 ## Scripts
@@ -465,13 +515,16 @@ Helper scripts used by the Snakemake workflows, located in `scripts/`.
 |--------|-------------|
 | `add_ancestral_states.py` | Annotates a VCF with ancestral allele (AA) states from an ancestral FASTA |
 | `annotate_with_ab.py` | Computes allele balance (Phred-scaled beta-binomial p-value) and flags extreme AB sites |
+| `build_lowcov_sample_table.py` | Builds the low-coverage NEX/Brazil sample summary table (`output/meta/lowcov_samples_table.{tsv,md}`) |
+| `build_samn_sample_table.py` | Builds the summary table for the 5 public SAMN samples (`output/meta/samn_samples_table.{tsv,md}`) |
 | `build_sample_membership_table.py` | Collates all per-analysis sample lists into `output/meta/sample_membership_table.tsv` (run last; see [Sample membership table](#10-sample-membership-table)) |
 | `count_alleles_by_annotation.py` | Counts per-sample alleles stratified by SIFT annotation (parallel with Ray) |
 | `discard_snp_clusters.py` | Removes clustered SNPs within a configurable distance (default 10 bp) |
 | `get_vaf_metrics.py` | Computes per-sample VAF distributions at het sites, binned in 0.1 increments |
+| `invert_lifted_bed.py` | Inverts `halLiftover` BED files onto reference coordinates and infers ancestral contig strand orientation |
 | `phase_my_denovos.py` | Phases de novo SNVs by read-backed phasing to determine parent-of-origin |
 | `plink2treemix.py` | Converts PLINK `.frq.strat` files to TreeMix input format |
-| `plot_glimpse_concordance.py` | Plots imputation concordance (r² vs. MAF) from GLIMPSE output |
+| `plot_glimpse_concordance.py` | Plots imputation concordance (r² vs. MAF) from GLIMPSE output (supports multiple inputs and `--combine` stacked panels) |
 | `plot_mosdepth.py` | Creates interactive HTML coverage distribution plots from mosdepth output |
 | `pooha.py` | Parent-of-origin haplotype annotator for trio VCFs |
 | `process_beagle.py` | Manipulates BEAGLE genotype likelihood files (rename, subset, thin, concatenate) |
@@ -484,6 +537,8 @@ Helper scripts used by the Snakemake workflows, located in `scripts/`.
 
 | Script | Description |
 |--------|-------------|
+| `estAvgError.R` | ANGSD ABBA-BABA (`-doAbbababa2`) error estimation and D-statistics summary script |
+| `fetch_mcc_demography.R` | Pulls dated MCC colony demographics, full weight histories, and departures from LabKey with row-count checks |
 | `fetch_mcc_tables.R` | Fetches colony demographics and genomics data from MCC LabKey server |
 | `fetch_prime_tables.R` | Fetches sequencing data (subjects, gVCFs, alignments) from PRIME-seq LabKey server |
 | `plotting_funcs.R` | TreeMix tree plotting functions (coordinate computation and rendering) |
@@ -530,7 +585,9 @@ Key notebooks in `scripts/` for downstream analysis and figure generation:
 | `plot_dadi_model.ipynb` | Plots dadi demographic models and SFS fits |
 | `plot_pyrho.ipynb` | Plots pyrho recombination rate estimates |
 | `compare_pyrho_crossovers.ipynb` | Compares pyrho estimates with crossover data |
-| `plot_sift.ipynb` | Plots SIFT functional annotation results |
+| `plot_sift.ipynb` | Plots SIFT functional annotation results, including masked vs. recessive and additive realized genetic load across colonies |
+| `compare_plof_phenotypes.ipynb` | Tests rare `strict_plof` carriers (NDD, ClinGen HI 3, and OMIM recessive homozygotes) vs. non-carriers for adult weight, mating outcomes, and Cox survival |
+| `marm_vs_human_rvis.ipynb` | Compares marmoset vs. human genic RVIS scores (Spearman correlation, decile boxplots, and most discordant genes) |
 | `plot_enrichments.ipynb` | Plots functional enrichment results for sweep regions |
 | `plot_pedigrees.ipynb` | Plots pedigree structures |
 | `plot_map.ipynb` | Plots genetic/recombination maps |
@@ -556,8 +613,10 @@ The root-level `dnms.ipynb` notebook computes de novo mutation rates and generat
 | `output/ancestral*/` | Ancestral allele annotations, polarizable site lists, SFS |
 | `output/glimpse/` | GLIMPSE-imputed VCFs and concordance evaluation |
 | `output/mergedpanel/` | Merged panel: VCFs, plink, IBIS, KING, PCA, FST, GARLIC ROH, diversity, bedGraphs, Zarr |
+| `output/high_impact/` | High-impact variant genotypes, pLoF filter annotations, and cohort carrier summaries |
 | `output/dnms/` | De novo mutation calls, phased DNMs, IGV reports, FNR estimates |
-| `output/angsd_newest/` | ANGSD genotype likelihoods, fastmixture, NGSadmix, PCA, SAF, SFS, FST |
+| `output/angsd_newest/` | ANGSD genotype likelihoods, fastmixture, NGSadmix, PCA, SAF, SFS, FST, ABBA-BABA D-statistics (`dstat/`) |
+| `output/meta/` | Sample membership table, focused low-coverage/SAMN sample tables, and QC-passing DNM trio lists |
 | `output/pedigrees/` | Plotted pedigree notebooks |
 | `output/missing_mask/` | Missing-data masks for SMC++ |
 
